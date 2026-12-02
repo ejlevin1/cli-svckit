@@ -36,7 +36,10 @@ async def _info_checks(doc: Any, options: Options) -> list[CheckResult]:
             info.profile == "svc/1" and info.protocol == "2026-07-28",
             f"profile/protocol {info.profile}/{info.protocol}",
         )
-        expect(list(info.stdio[1:]) == ["svc", "mcp"], f"stdio command {list(info.stdio)} must end with svc mcp")
+        expect(
+            len(info.stdio) >= 3 and list(info.stdio[-2:]) == ["svc", "mcp"],
+            f"stdio command {list(info.stdio)} must end with svc mcp",
+        )
         expect(info.service.up or info.endpoint is None, "an endpoint is listed while the service is down")
         return "up" if info.service.up else "down"
 

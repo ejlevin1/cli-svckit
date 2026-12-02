@@ -110,5 +110,5 @@ def info_document(service: Service) -> McpInfo:
         profile=PROFILE,
         service=service.service_state(),
         endpoint=read_endpoint_record(service.state_dir),
-        stdio=(service.tool, "svc", "mcp"),
+        stdio=service.stdio,
     )
