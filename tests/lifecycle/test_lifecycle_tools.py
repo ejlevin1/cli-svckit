@@ -287,9 +287,8 @@ async def test_doctor_and_leases_read(box: Box, config: lifecycle.LifecycleConfi
 async def test_health_change_reaches_listener(box: Box, config: lifecycle.LifecycleConfig) -> None:
     async with Client(server_for(make_service(box))) as client:
         async with client.listen(resource_subscriptions=["svc://health"]) as sub:
-            await client.read_resource("svc://health")  # baseline
-            box.health_status = HealthStatus.WARN
-            await client.call_tool("svc.start", {})  # an action re-checks health
+            # no prior read: the first change after start must still be notified
+            await client.call_tool("svc.stop", {})  # the stop handler takes the service down
             with anyio.fail_after(5):
                 event = await sub.__anext__()
     assert getattr(event, "uri", None) == "svc://health"

@@ -220,6 +220,11 @@ class Lifecycle:
     # ---- calling an action ---------------------------------------------------
 
     async def call(self, action: Action, arguments: Mapping[str, Any], mcp_ctx: Context[Any, Any]) -> CallToolResult:
+        if self._last_health is None:  # baseline before the action, so its first health change is notified
+            try:
+                await self.health()
+            except Exception:
+                pass
         try:
             args = _args_of(arguments)
             _validate(action, args)
@@ -257,10 +262,12 @@ class Lifecycle:
                 raise
             except ActionError as exc:
                 service.ops.finish(handle, error=exc)
+                await self.refresh(action)
                 raise
             except Exception as exc:
                 err = ActionError("internal", f"{type(exc).__name__}: {exc}")
                 service.ops.finish(handle, error=err)
+                await self.refresh(action)
                 raise err from exc
             if isinstance(out, OpHandle):
                 service.ops.finish(handle, result=ActionResult(ok=True, message=f"see {out.uri}"))
