@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `Service.tool(...)`: providers register typed, namespaced domain tools (`<tool>.*`, for example
+  `example-tool.status`) next to the lifecycle tools. The `svc.*` namespace is reserved. A handler may take a
+  `ToolContext` with the caller's scope and peer credentials.
+- Token scopes: the endpoint tells a `reader` token from an `operator` token. The operator token lives in
+  `mcp.operator.token` and is never advertised in `mcp info`. Domain tools are filtered by scope.
+- The stdio shim (`svc mcp`) never serves domain tools.
+- `SvcClient.from_info`, `SvcClient.list_tools` and `SvcClient.call_tool`, and the typed `ToolClient` protocol.
+- `OpStore` lookup hook and `Service.op_lookup`: a function that resolves op ids the store does not hold.
+- Conformance checks `tools.domain-namespaced`, `tools.reader-scope`, `tools.shim-no-domain` and `ops.tool-doc`.
+- A 0.2-client compatibility test with goldens of the 0.2 surfaces (`tests/compat/svc1-0.2`).
+
+### Changed
+- `OpHandle.action` may be `None` for an op started by a domain tool (then `tool` is set). `op.v1` adds the action
+  value `"tool"` and an optional `tool` key. Lifecycle op docs are unchanged.
+- The profile `revision` stays `"1"`. The optional settings key `tools` marks a 0.3 server.
+
+### Rollback
+- Pin `cli-svckit<0.3`. The only new file is `mcp.operator.token`, which 0.2 ignores.
+
 ## [0.2.1] - 2026-12-02
 
 ### Added
