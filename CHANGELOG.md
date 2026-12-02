@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
 ### Added
 - `Service.notify_updated(subject, name=None)`: thread-safe, non-blocking "resource updated" call for a subject
   resource (or its index); a no-op while no server runs. `SvcClient.watch_resource(subject, name=None)` yields the
