@@ -1,0 +1,16 @@
+{
+  "action": "restart",
+  "error": null,
+  "message": "restart done",
+  "op": {
+    "id": "op-<id>",
+    "uri": "svc://ops/op-<id>"
+  },
+  "progress": 1.0,
+  "result": {
+    "data": {},
+    "message": "restart done",
+    "ok": true
+  },
+  "state": "completed"
+}

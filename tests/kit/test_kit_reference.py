@@ -10,12 +10,24 @@ from cli_svckit.conformance import CheckResult, Options, Report, acheck_service,
 from cli_svckit.conformance.__main__ import load_service, main
 from cli_svckit.conformance.reference import build_reference
 
+TOOLS_IDS = [
+    "tools.schemas",
+    "tools.annotations",
+    "tools.domain-namespaced",
+    "tools.reader-scope",
+    "tools.shim-no-domain",
+]
+
 EXPECTED_IDS = {
     "discover.profile-extension",
     "discover.no-experimental",
     "discover.no-endpoint-extension",
     "tools.schemas",
     "tools.annotations",
+    "tools.domain-namespaced",
+    "tools.reader-scope",
+    "tools.shim-no-domain",
+    "ops.tool-doc",
     "resources.health",
     "resources.doctor-leases",
     "resources.listen-updates",
@@ -72,7 +84,7 @@ async def test_up_provider_gets_a_downed_copy_checked() -> None:
 
 async def test_only_filters_by_prefix() -> None:
     report = await acheck_service(build_reference(up=True), options=Options(only=("tools.",)))
-    assert [r.id for r in report] == ["tools.schemas", "tools.annotations"]
+    assert [r.id for r in report] == TOOLS_IDS
 
 
 def test_check_service_is_synchronous() -> None:
@@ -96,7 +108,7 @@ def test_cli_in_process_json(capsys: pytest.CaptureFixture[str]) -> None:
     )
     doc = json.loads(capsys.readouterr().out)
     assert code == 0 and doc["ok"] is True
-    assert [r["id"] for r in doc["results"]] == ["tools.schemas", "tools.annotations"]
+    assert [r["id"] for r in doc["results"]] == TOOLS_IDS
 
 
 def test_cli_usage_errors() -> None:

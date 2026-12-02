@@ -1,0 +1,44 @@
+[
+  {
+    "description": "Source info and its buffered frames; readable after the source ended.",
+    "mimeType": "application/json",
+    "name": "live-snapshot",
+    "title": "Live source snapshot",
+    "uriTemplate": "example-tool://live/{source}"
+  },
+  {
+    "description": "The last log lines of the source (one `SEVERITY body` per line).",
+    "mimeType": "text/plain",
+    "name": "live-log",
+    "title": "Live source log tail",
+    "uriTemplate": "example-tool://live/{source}/log"
+  },
+  {
+    "description": "CTRF 0.3.0 summary of the test frames of the source.",
+    "mimeType": "application/json",
+    "name": "live-results",
+    "title": "Live source test results",
+    "uriTemplate": "example-tool://live/{source}/results"
+  },
+  {
+    "description": "Resources and live sources offered for one subject (schema index.v1).",
+    "mimeType": "application/json",
+    "name": "subject-index",
+    "title": "Subject index",
+    "uriTemplate": "example-tool://subject/{subject}"
+  },
+  {
+    "description": "One resource of a subject; the index lists the available names.",
+    "mimeType": "application/octet-stream",
+    "name": "subject-resource",
+    "title": "Subject resource",
+    "uriTemplate": "example-tool://subject/{subject}/{name}"
+  },
+  {
+    "description": "Status of a long-running operation (op.v1).",
+    "mimeType": "application/json",
+    "name": "svc-op",
+    "title": "Operation",
+    "uriTemplate": "svc://ops/{id}"
+  }
+]

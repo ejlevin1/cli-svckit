@@ -1,0 +1,16 @@
+{
+  "action": "stop",
+  "error": null,
+  "message": "stop done",
+  "op": {
+    "id": "op-<id>",
+    "uri": "svc://ops/op-<id>"
+  },
+  "progress": 1.0,
+  "result": {
+    "data": {},
+    "message": "stop done",
+    "ok": true
+  },
+  "state": "completed"
+}

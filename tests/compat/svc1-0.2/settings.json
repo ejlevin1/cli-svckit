@@ -1,0 +1,37 @@
+{
+  "health_schema": "health.v1",
+  "live": {
+    "cloudevents": "1.0",
+    "ctrf": "0.3.0",
+    "events": true,
+    "frames": [
+      "status",
+      "progress",
+      "event",
+      "gap",
+      "log",
+      "test",
+      "message"
+    ],
+    "genai": "0.1.0"
+  },
+  "mcp": "2026-07-28",
+  "ops": {
+    "template": "svc://ops/{id}"
+  },
+  "profile": "svc/1",
+  "revision": "1",
+  "service_state": {
+    "pid": 4242,
+    "up": true
+  },
+  "subjects": [
+    {
+      "attrs": {
+        "kind": "repo"
+      },
+      "glob": "repo://alice/*"
+    }
+  ],
+  "tool": "example-tool"
+}
