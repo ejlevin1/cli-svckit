@@ -47,7 +47,7 @@ async def _read(client: ServiceClient, subject: str, name: str) -> Content:
 async def run(
     client: ServiceClient, *, subject: str = SUBJECT, source: str = SOURCE, limit: int = 8, out: TextIO | None = None
 ) -> int:
-    """Print ``== health ==``, ``== index ==``, ``== resources ==`` and ``== job ==`` (``limit`` frames, one run = 8)."""
+    """Print ``== health ==``, ``== index ==``, ``== resources ==`` and ``== job ==`` (``limit`` frames)."""
     out = out or sys.stdout
 
     def say(line: str = "") -> None:
