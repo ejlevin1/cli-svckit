@@ -184,6 +184,8 @@ class _Live:
         self.fingerprints: dict[str, str] = {}
         self.prefix = f"{ctx.service.tool}://live/"
         self._tasks: set[asyncio.Task[None]] = set()
+        self._running = False
+        self._dirty = False
 
     def resource_uris(self, source: str) -> list[str]:
         base = f"{self.prefix}{source}"
@@ -232,11 +234,25 @@ class _Live:
 
     def refresh(self) -> None:
         """Publish the sources of every watched subject whose set changed since the last publish."""
+        if self._running:
+            self._dirty = True  # coalesce: the in-flight run goes again when it finishes
+            return
+        self._running = True
         task = asyncio.get_running_loop().create_task(self._refresh())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
     async def _refresh(self) -> None:
+        try:
+            while True:
+                self._dirty = False
+                await self._refresh_once()
+                if not self._dirty:
+                    return
+        finally:
+            self._running = False
+
+    async def _refresh_once(self) -> None:
         for key, args in list(self.source_keys.items()):
             try:
                 doc = await self.sources_doc(args)

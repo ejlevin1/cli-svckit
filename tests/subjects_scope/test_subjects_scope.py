@@ -109,3 +109,43 @@ async def test_notify_updated_without_server_is_noop() -> None:
     t = threading.Thread(target=svc.notify_updated, args=(SUBJECT,))
     t.start()
     t.join()
+
+
+async def test_overlapping_refreshes_are_serialized_and_never_publish_stale() -> None:
+    svc = Service("example-tool", version="1.0.0", subjects=[SubjectPattern("repo://alice/*")])
+    for sid in ("a", "b"):
+        svc.source(sid, title=sid.upper(), frames=["status"])
+    gates = [asyncio.Event(), asyncio.Event()]
+    calls = 0
+
+    @svc.subject_index
+    async def index(subject: str) -> SubjectIndex:
+        nonlocal calls
+        n = calls
+        calls += 1
+        if n < len(gates):
+            await gates[n].wait()
+        return SubjectIndex(subject=subject, resources=(DOC,), sources=(svc.sources["a" if n == 0 else "b"].info(),))
+
+    ctx = FeatureContext(mcp=MCPServer("t"), service=svc)
+    published: list[list[str]] = []
+
+    class Bus:
+        def publish(self, _event: str, doc: dict[str, Any], key: str) -> None:
+            published.append([s["id"] for s in doc["sources"]])
+
+    state = live._Live(
+        ctx, Bus(), rate=1.0, clock=lambda: 0.0, wall=lambda: 0.0, sleep=asyncio.sleep, redactor=None
+    )
+    state.source_keys["k"] = {"subject": SUBJECT}
+    state.refresh()
+    await asyncio.sleep(0)
+    state.refresh()  # coalesced: must not start a second concurrent handler call
+    await asyncio.sleep(0)
+    assert calls == 1
+    gates[0].set()
+    await asyncio.sleep(0.01)
+    gates[1].set()
+    await asyncio.sleep(0.01)
+    assert published[-1] == ["b"]
+    assert published == [["a"], ["b"]]

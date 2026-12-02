@@ -458,8 +458,10 @@ class Service:
         for ref in list(self._update_sinks):
             sink = ref()
             if sink is None:
-                if ref in self._update_sinks:
+                try:
                     self._update_sinks.remove(ref)
+                except ValueError:  # another thread removed it first
+                    pass
                 continue
             live.append(sink)
         for sink in live:
