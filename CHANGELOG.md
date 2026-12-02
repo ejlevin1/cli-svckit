@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
-## [0.2.0]
+## [0.2.0] - 2026-12-01
 
 ### Added
 - Profile `svc/1`: cli-svckit as an MCP server profile, with a plain, fully typed Python API (`api`, `consumer`,
