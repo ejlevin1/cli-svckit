@@ -84,3 +84,5 @@ The callback also fires once right after `start()`, so a daemon never misses a l
 
 No process management (launchd and systemd stay the supervisors), no network protocol, no authentication beyond
 file ownership, no persistent history beyond 24 hours of tombstones.
+
+The MCP profile built on top of this (typed API, subjects, live frames) is described in [profile.md](profile.md).

@@ -1,0 +1,55 @@
+# Subjects
+
+A **subject** is the thing a consumer cares about: a job, a session, a build. It is an absolute URI per RFC 3986,
+at most 512 characters, and it is formed by the consumer. A provider may serve subjects it did not create.
+
+## Patterns
+
+A provider declares `SubjectPattern(glob, attrs)`: a shell-style, case-sensitive glob over the whole URI and optional
+static attributes. A consumer reads only providers whose patterns match; a provider that does not match gets zero
+reads. A subject nobody knows gets an empty index in well under 100 ms.
+
+```python
+from cli_svckit.api import SubjectPattern
+
+patterns = [SubjectPattern("example://jobs/*", {"kind": "job"})]
+assert patterns[0].matches("example://jobs/build-1")
+```
+
+`cli_svckit.subjects` has `validate_subject`, `match_subject` and `SubjectStore` (a small persisted map from
+subjects to items, with change listeners, for providers that track the subjects they have seen).
+
+## Index
+
+`<tool>://subject/{subject}` returns the index of a subject (schema `index.v1`): its readable resources and its live
+sources.
+
+```json schema=index.v1
+{
+  "subject": "example://jobs/build-1",
+  "resources": [
+    {"name": "log", "title": "Build log", "mime": "text/plain", "description": "", "order": 1,
+     "icon": null, "sensitivity": null, "audience": ["user"], "priority": 0.5}
+  ],
+  "sources": [{"id": "build-1", "title": "Build progress", "frames": ["status", "progress"], "active": true}]
+}
+```
+
+`<tool>://subject/{subject}/{name}` reads one resource. See [resources.md](resources.md). A subject or name that does
+not exist is an invalid-params error (`-32602`).
+
+## Several providers
+
+`cli_svckit.fanout.SubjectRouter` queries only the matching providers, with a timeout and a short cache, merges the
+indexes and reports a failing provider under `errors` without affecting the others.
+
+```python
+from cli_svckit.api import ServiceClient, SubjectPattern
+from cli_svckit.fanout import Provider, SubjectRouter
+
+def make_router(alice: ServiceClient, bob: ServiceClient) -> SubjectRouter:
+    return SubjectRouter({
+        "alice": Provider(alice, [SubjectPattern("example://jobs/*")]),
+        "bob": Provider(bob, [SubjectPattern("example://sessions/*")], ttl_ms=0),
+    })
+```
