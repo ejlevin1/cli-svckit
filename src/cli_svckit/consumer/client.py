@@ -1,0 +1,361 @@
+"""``SvcClient``: the :class:`~cli_svckit.api.client.ServiceClient` implementation (typed API, protocol hidden)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from cli_svckit.api.client import ClientError, NotFound, ProgressCallback, Unavailable
+from cli_svckit.api.types import (
+    JSON,
+    Action,
+    ActionError,
+    ActionResult,
+    Content,
+    Endpoint,
+    Frame,
+    Health,
+    LiveEvent,
+    McpInfo,
+    OpHandle,
+    OpStatus,
+    ResumeToken,
+    SubjectIndex,
+)
+from cli_svckit.consumer.subscriptions import SubscriptionManager
+
+if TYPE_CHECKING:
+    from cli_svckit.api.service import Service
+
+_T = TypeVar("_T")
+
+Runner = Callable[[Sequence[str]], Awaitable[str]]
+"""Runs a command and returns its stdout (raises on a failing exit); injectable for tests."""
+
+HEALTH_URI = "svc://health"
+LIVE_EVENT = "svckit.live.frame"
+
+
+async def _default_runner(argv: Sequence[str]) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL
+    )
+    out, _ = await proc.communicate()
+    if proc.returncode != 0:
+        raise Unavailable(f"{argv[0]} mcp info failed with exit code {proc.returncode}")
+    return out.decode("utf-8", "replace")
+
+
+def private_file_problem(path: str, *, what: str) -> str | None:
+    """Return why ``path`` is not private (owned by this user, no group/other access), or ``None`` when it is."""
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return f"{what} {path!r} unreadable: {exc.strerror or exc}"
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return f"{what} {path!r} is not owned by the current user"
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        return f"{what} {path!r} has mode {stat.S_IMODE(st.st_mode):04o}; refusing anything looser than 0600"
+    return None
+
+
+def _frame_from_cloudevent(ce: Any) -> Frame:
+    if not isinstance(ce, Mapping):
+        raise ClientError("live event: expected an object")
+    doc: Any = ce.get("data") if "specversion" in ce else ce
+    if not isinstance(doc, Mapping):
+        raise ClientError("live event: missing frame")
+    doc = dict(doc)
+    doc.setdefault("type", ce.get("type", "event"))
+    frame = Frame.from_json(doc)
+    if frame.time is None and isinstance(ce.get("time"), str):
+        try:
+            when = datetime.fromisoformat(str(ce["time"]).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            when = None
+        frame = Frame(frame.type, frame.data, when, frame.id or (str(ce["id"]) if ce.get("id") else None))
+    return frame
+
+
+class _Flow:
+    """Resolves how to connect (``mcp info`` -> HTTP or stdio) and opens connections for the session."""
+
+    def __init__(self, argv: Sequence[str], runner: Runner, connectors: Any) -> None:
+        self.argv, self.runner, self.connectors = list(argv), runner, connectors
+        self.info: McpInfo | None = None
+        self.transport = "unresolved"
+        self.fallback_reason: str | None = None
+
+    async def read_info(self) -> McpInfo:
+        out = await self.runner([*self.argv, "mcp", "info", "--json"])
+        try:
+            info = McpInfo.from_json(json.loads(out))
+        except ValueError as exc:
+            raise ClientError(f"mcp info: {exc}") from exc
+        self.info = info
+        return info
+
+    def _http_ready(self, info: McpInfo) -> tuple[Endpoint, str] | str:
+        """Endpoint plus token when HTTP may be used, else the reason it may not."""
+        ep = info.endpoint
+        if ep is None or not info.service.up:
+            return "service is not running"
+        if (problem := private_file_problem(ep.token_file, what="token file")) is not None:
+            return problem
+        if ep.unix_socket is not None and (problem := private_file_problem(ep.unix_socket, what="socket")) is not None:
+            return problem
+        try:
+            with open(ep.token_file, encoding="utf-8") as fh:
+                token = fh.read().strip()
+        except OSError as exc:
+            return f"token file unreadable: {exc.strerror or exc}"
+        return (ep, token) if token else "token file is empty"
+
+    async def open(self, stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
+        info = self.info
+        if info is None:
+            try:
+                info = await self.read_info()
+            except (OSError, Unavailable) as exc:
+                raise Unavailable(f"cannot run mcp info: {exc}") from exc
+        for attempt in (0, 1):
+            ready = self._http_ready(info)
+            if isinstance(ready, str):
+                self.fallback_reason = ready
+                break
+            try:
+                client = await self.connectors.http(stack, ready[0], ready[1], extensions)
+            except Exception as exc:
+                self.fallback_reason = f"endpoint unreachable: {exc!r}"
+                if attempt == 0:  # the service may have restarted on a new port: look once more
+                    try:
+                        info = await self.read_info()
+                    except (OSError, ClientError):
+                        break
+                    continue
+                break
+            self.transport, self.fallback_reason = "http", None
+            return client
+        self.transport = "stdio"
+        return await self.connectors.stdio(stack, info.stdio, extensions)
+
+
+class SvcClient:
+    """Typed client for a service speaking profile ``svc/1`` (build with :meth:`from_command`/:meth:`in_process`)."""
+
+    def __init__(
+        self,
+        session: Any,
+        *,
+        flow: _Flow | None = None,
+        in_process_info: McpInfo | None = None,
+        reconnect_delay: float = 0.5,
+    ) -> None:
+        from cli_svckit._mcp.client import Session
+
+        assert isinstance(session, Session)
+        self._session = session
+        self._flow = flow
+        self._info = in_process_info
+        self._subs = SubscriptionManager(self._listen, base_delay=reconnect_delay)
+
+    # --- constructors -------------------------------------------------------------------------------------------
+
+    @classmethod
+    def from_command(
+        cls, argv: Sequence[str], *, runner: Runner | None = None, connectors: Any = None, reconnect_delay: float = 0.5
+    ) -> SvcClient:
+        """Connect to the tool ``argv`` (e.g. ``["example-tool"]``): run ``<argv> mcp info --json``, use HTTP when the
+        service is up and its token file is private, else spawn the ``stdio`` command. ``connectors`` is for tests."""
+        from cli_svckit._mcp.client import DEFAULT_CONNECTORS, Session
+
+        flow = _Flow(argv, runner or _default_runner, connectors or DEFAULT_CONNECTORS)
+        return cls(Session(flow.open), flow=flow, reconnect_delay=reconnect_delay)
+
+    @classmethod
+    def in_process(cls, service: Service, *, reconnect_delay: float = 0.5) -> SvcClient:
+        """Connect to ``service`` through an in-memory transport (tests and the conformance kit)."""
+        from cli_svckit._mcp.client import Session, memory_open
+        from cli_svckit._mcp.server import build_server
+
+        server = build_server(service)
+
+        async def opener(stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
+            return await memory_open(stack, extensions, server=server)
+
+        info = McpInfo("2026-07-28", "svc/1", service.service_state(), None, (service.tool, "svc", "mcp"))
+        return cls(Session(opener), in_process_info=info, reconnect_delay=reconnect_delay)
+
+    # --- plumbing -----------------------------------------------------------------------------------------------
+
+    @property
+    def transport(self) -> str:
+        """``"http"``, ``"stdio"``, ``"memory"`` or ``"unresolved"`` (before the first request)."""
+        return "memory" if self._flow is None else self._flow.transport
+
+    @property
+    def fallback_reason(self) -> str | None:
+        """Why HTTP was not used (stdio fallback), or ``None``."""
+        return None if self._flow is None else self._flow.fallback_reason
+
+    def _listen(self, uris: Sequence[str]) -> Any:
+        return self._session.listen_updates(uris)
+
+    async def _uri(self, kind: str, *parts: str) -> str:
+        return f"{await self._session.server_name()}://{kind}/" + "/".join(parts)
+
+    async def _read_text(self, uri: str) -> tuple[str, str, int | None]:
+        result = await self._session.read_resource(uri)
+        if not result.contents:
+            raise NotFound(f"empty resource {uri}")
+        item = result.contents[0]
+        text = getattr(item, "text", None)
+        if text is None:
+            raise ClientError(f"resource {uri} is binary")
+        return str(text), str(getattr(item, "mime_type", "") or ""), getattr(result, "ttl_ms", None)
+
+    async def _read_json(self, uri: str) -> Any:
+        text, _, _ = await self._read_text(uri)
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise ClientError(f"resource {uri}: invalid JSON") from exc
+
+    # --- ServiceClient ------------------------------------------------------------------------------------------
+
+    async def info(self) -> McpInfo:
+        """The connection info in use (``mcp info``), or a synthetic one for an in-process client."""
+        if self._flow is not None:
+            await self._session.control()
+            assert self._flow.info is not None
+            return self._flow.info
+        assert self._info is not None
+        return self._info
+
+    async def health(self) -> Health:
+        """Current health; with the service down the status reports it."""
+        return _parse(Health.from_json, await self._read_json(HEALTH_URI))
+
+    async def watch_health(self) -> AsyncIterator[Health]:
+        """Yield health now and on every change (also after a reconnect)."""
+        gen = self._subs.watch(HEALTH_URI)
+        try:
+            async for _ in gen:
+                yield await self.health()
+        finally:
+            await gen.aclose()
+
+    async def call(
+        self,
+        action: Action,
+        args: Mapping[str, JSON] | None = None,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> ActionResult | OpHandle:
+        """Run ``action``; returns an :class:`OpHandle` when the service continues it in the background."""
+        action = Action(action)
+        result = await self._session.call_tool(f"svc.{action.value}", dict(args or {}), on_progress)
+        body = result.structured_content
+        if result.is_error:
+            err = body.get("error") if isinstance(body, Mapping) else None
+            if isinstance(err, Mapping):
+                raise _parse(ActionError.from_json, err)
+            text = next((getattr(c, "text", "") for c in result.content if getattr(c, "text", None)), "")
+            raise ClientError(text or f"{action.value} failed")
+        if not isinstance(body, Mapping):
+            raise ClientError(f"{action.value}: result has no structured content")
+        if "op" in body:
+            return _parse(lambda d: OpHandle.from_json(d, action), body)
+        return _parse(ActionResult.from_json, body)
+
+    async def op(self, handle: OpHandle) -> OpStatus:
+        """Status of an operation; raises NotFound for an unknown handle."""
+        return _parse(OpStatus.from_json, await self._read_json(handle.uri))
+
+    async def watch_op(self, handle: OpHandle) -> AsyncIterator[OpStatus]:
+        """Yield the status on every change until it is terminal."""
+        gen = self._subs.watch(handle.uri)
+        try:
+            async for _ in gen:
+                status = await self.op(handle)
+                yield status
+                if status.state.terminal:
+                    return
+        finally:
+            await gen.aclose()
+
+    async def index(self, subject: str) -> SubjectIndex:
+        """What the service offers for ``subject`` (resources and live sources)."""
+        return _parse(SubjectIndex.from_json, await self._read_json(await self._uri("subject", subject)))
+
+    async def read(self, subject: str, name: str) -> Content:
+        """Read resource ``name`` of ``subject``."""
+        uri = await self._uri("subject", subject, name)
+        result = await self._session.read_resource(uri)
+        if not result.contents:
+            raise NotFound(f"empty resource {uri}")
+        item = result.contents[0]
+        mime = str(getattr(item, "mime_type", "") or "application/octet-stream")
+        ttl = getattr(result, "ttl_ms", None)
+        if getattr(item, "text", None) is not None:
+            return Content(mime, text=str(item.text), ttl_ms=ttl)
+        import base64
+
+        return Content(mime, data=base64.b64decode(item.blob), ttl_ms=ttl)
+
+    async def live(self, source: str, *, resume: ResumeToken | None = None) -> AsyncIterator[LiveEvent]:
+        """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor)."""
+        from cli_svckit._mcp.events import Disconnected, EventStream, Occurrence
+
+        session = self._session
+
+        class Pooled:
+            """``EventsClient`` that re-resolves the live connection on every (re)connect."""
+
+            async def stream(
+                self, name: str, args: Any = None, *, cursor: str | None = None, on_cursor: Any = None
+            ) -> Any:
+                try:
+                    events = await session.live_events()
+                except Unavailable as exc:
+                    raise Disconnected(str(exc)) from exc
+                try:
+                    async for occ in events.stream(name, args, cursor=cursor, on_cursor=on_cursor):
+                        yield occ
+                except Disconnected:
+                    await session.drop_live()
+                    raise
+
+        stream = EventStream(Pooled(), LIVE_EVENT, {"source": source}, cursor=resume)  # type: ignore[arg-type]
+        occ: Occurrence
+        async for occ in stream:
+            yield LiveEvent(source, _frame_from_cloudevent(occ.data), ResumeToken(occ.cursor), occ.truncated)
+
+    async def aclose(self) -> None:
+        """Release every connection and stop the subscription."""
+        await self._subs.aclose()
+        await self._session.aclose()
+
+    async def __aenter__(self) -> SvcClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+
+def _parse(fn: Callable[[Any], _T], doc: Any) -> _T:
+    try:
+        return fn(doc)
+    except ActionError:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ClientError(f"unexpected service response: {exc}") from exc
+
+
+__all__ = ["SvcClient", "private_file_problem"]
