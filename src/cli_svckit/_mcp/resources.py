@@ -63,9 +63,11 @@ async def _index(service: Service, subject: str) -> SubjectIndex:
     if service.subject_index_handler is not None:
         found = await service.subject_index_handler(subject)
         resources = found.resources
+        # a handler scopes the sources; ids unknown to the service cannot be streamed and are dropped
+        sources = tuple(info for info in found.sources if info.id in service.sources)
     else:
         resources = tuple(spec for spec, _ in service.subject_resources.values())
-    sources = tuple(src.info() for src in service.sources.values())
+        sources = tuple(src.info() for src in service.sources.values())
     return SubjectIndex(subject=subject, resources=resources, sources=sources)
 
 
