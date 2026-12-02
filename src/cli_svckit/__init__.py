@@ -72,7 +72,7 @@ from cli_svckit.coord.watch import LeaseWatcher
 from cli_svckit.doctor import run_checks
 from cli_svckit.health import HealthResult
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = [
     "Action",
