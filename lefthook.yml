@@ -1,0 +1,16 @@
+# lefthook: the one hook mechanism. Install once per clone with scripts/install-hooks.sh.
+pre-commit:
+  commands:
+    public-check:
+      run: scripts/check-public.sh --staged
+
+pre-push:
+  commands:
+    public-check:
+      run: scripts/check-push.sh
+      use_stdin: true
+
+commit-msg:
+  commands:
+    conventional:
+      run: python3 scripts/check_commit_msg.py {1}
