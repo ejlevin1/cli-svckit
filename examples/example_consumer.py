@@ -44,8 +44,10 @@ async def _read(client: ServiceClient, subject: str, name: str) -> Content:
     return await _per_subject(read, subject)
 
 
-async def run(client: ServiceClient, *, subject: str = SUBJECT, source: str = SOURCE, out: TextIO | None = None) -> int:
-    """Print the sections ``== health ==``, ``== index ==``, ``== resources ==`` and ``== job ==``."""
+async def run(
+    client: ServiceClient, *, subject: str = SUBJECT, source: str = SOURCE, limit: int = 8, out: TextIO | None = None
+) -> int:
+    """Print ``== health ==``, ``== index ==``, ``== resources ==`` and ``== job ==`` (``limit`` frames, one run = 8)."""
     out = out or sys.stdout
 
     def say(line: str = "") -> None:
@@ -77,6 +79,7 @@ async def run(client: ServiceClient, *, subject: str = SUBJECT, source: str = SO
             say(f"  (download only: {dict(decision.headers)})")
 
     say("== job ==")
+    shown = 0
     relay = Relay(client, replay=0, grace=0.0)
     try:
         async with relay.subscribe(source) as sub:
@@ -84,8 +87,8 @@ async def run(client: ServiceClient, *, subject: str = SUBJECT, source: str = SO
                 for line in encode_sse(event).decode().strip().splitlines():
                     say(line)
                 say()
-                data = event.frame.data
-                if str(event.frame.type) == "status" and isinstance(data, dict) and data.get("state") == "done":
+                shown += 1
+                if shown >= limit:
                     break
     finally:
         await relay.aclose()

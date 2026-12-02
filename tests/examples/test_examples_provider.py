@@ -57,7 +57,7 @@ async def test_consumer_in_process_prints_sections(tmp_path: Path) -> None:
     assert "summary.md: markdown" in text
     assert "failures.csv: csv_table" in text
     assert "chart.png: image" in text
-    assert "event: status" in text and "event: message" in text
+    assert "live.status" in text and "live.message" in text
 
 
 def provider(state_dir: Path) -> list[str]:
