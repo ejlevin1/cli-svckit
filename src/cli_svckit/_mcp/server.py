@@ -25,9 +25,13 @@ if TYPE_CHECKING:
 
 PROFILE_EXTENSION = "io.github.ejlevin1.svckit/profile"
 
+#: The domain tools feature (left out by ``build_server(..., domain_tools=False)``, i.e. by the stdio shim).
+TOOLS_MODULE = "cli_svckit._mcp.tools"
+
 #: Feature modules, loaded in this order; each exposes ``install(ctx: FeatureContext) -> None``.
 FEATURE_MODULES: tuple[str, ...] = (
     "cli_svckit._mcp.lifecycle",
+    TOOLS_MODULE,
     "cli_svckit._mcp.ops",
     "cli_svckit._mcp.resources",
     "cli_svckit._mcp.events",
@@ -182,8 +186,12 @@ def _load_install(module: str) -> Callable[[FeatureContext], None] | None:
     return install
 
 
-def build_server(service: Service) -> MCPServer:
-    """Create the :class:`MCPServer` for ``service`` with every available feature installed."""
+def build_server(service: Service, *, domain_tools: bool = True) -> MCPServer:
+    """Create the :class:`MCPServer` for ``service`` with every available feature installed.
+
+    ``domain_tools=False`` leaves out the provider's domain tools (the stdio shim serves lifecycle, resources and
+    health only).
+    """
     settings: dict[str, Any] = dict(service.profile_settings())
     bus = _SyncBus()
     mcp = MCPServer(
@@ -197,6 +205,8 @@ def build_server(service: Service) -> MCPServer:
     ctx = FeatureContext(mcp=mcp, service=service, _bus=bus)
     service._add_update_sink(ctx.notify_subject)
     for module in FEATURE_MODULES:
+        if module == TOOLS_MODULE and not domain_tools:
+            continue
         install = _load_install(module)
         if install is not None:
             install(ctx)
@@ -245,7 +255,7 @@ def run_stdio(service: Service) -> int:
     if target is not None:
         run_proxy, info = target
         return int(anyio.run(run_proxy, service, info))
-    mcp = build_server(service)
+    mcp = build_server(service, domain_tools=False)
     with _stderr_logs():
         try:
             anyio.run(mcp.run_stdio_async)
