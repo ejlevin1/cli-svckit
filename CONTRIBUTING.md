@@ -7,6 +7,18 @@ uv sync
 scripts/install-hooks.sh      # sets core.hooksPath=.githooks for this clone
 ```
 
+## Dependencies and tests
+Core dependencies are `mcp>=2.3,<3` and `typer`; `rich` is optional; the lease layer stays dependency-free. Add
+another dependency only with a stated reason. Public packages are fully typed and checked with `uv run mypy`
+(strict); protocol code stays in `cli_svckit._mcp`.
+
+Test tiers: the default run (`uv run --locked --all-extras -q pytest -q`) is fast and in-process: SDK in-memory
+transport, fakes, fake clocks, `tmp_path`; no processes, sockets, sleeps or network. Real stdio/HTTP tests carry
+`@pytest.mark.integration` and run with `pytest -m integration`. Test files are `tests/<area>/test_<area>_*.py`
+with unique basenames. A provider's own tests can use the conformance kit (`cli_svckit.conformance`).
+Docs examples are tested: a `json schema=<name>` block must validate against `src/cli_svckit/schemas/<name>.json`
+and every `python` block must compile.
+
 ## Public-repo guard
 Every commit and push runs `scripts/check-public.sh`:
 

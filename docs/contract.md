@@ -214,3 +214,5 @@ quiesces even if it is never called. One file per active op (`<op_id>.json`); fi
 
 `phase` is `prepare` → `running` → `complete`; `outcome` (`ok`, `failed`, `partial`, `aborted`) is set at
 `complete`. A human clearing a stuck lease ends it with outcome `aborted`.
+
+See also [profile.md](profile.md) for the MCP profile `svc/1`, which exposes the same lifecycle as tools.

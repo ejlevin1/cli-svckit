@@ -11,8 +11,13 @@ This repository is **public**. Treat every byte you commit as published.
 3. Never paste captured command output from a real machine into the repo; write synthetic examples.
 4. Run `scripts/check-public.sh --staged` before every commit (the pre-commit hook does this once
    `scripts/install-hooks.sh` has been run). Never commit with `--no-verify`.
-5. Core package (`src/cli_svckit/`) uses the standard library only. Typer/Rich/psutil are optional
-   extras and must be imported lazily.
+5. Core dependencies are `mcp>=2.3,<3` and `typer` only; `rich` is optional and imported lazily; the lease
+   layer (`coord/`, `rcfile.py`) stays dependency-free. Any other dependency needs a stated reason.
+   Public packages (`api`, `consumer`, `fanout`, `live`, `subjects`, `conformance`) are plain, fully typed
+   Python (mypy strict): no module-level `mcp` import and no protocol details in signatures. MCP lives
+   only in the private `cli_svckit._mcp`.
+   Every module has fast in-process tests (fakes, in-memory transports, fake clocks: no real processes,
+   sockets, sleeps or network). Real stdio/HTTP tests are `@pytest.mark.integration` (opt-in).
 6. Everything site-specific is passed in by the consuming tool: the library has no defaults that name a
    real product, path or host.
 7. Tests must not touch the real service manager, real shell rc files or real lease directories: use
