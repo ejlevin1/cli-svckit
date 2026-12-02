@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+- `Service.notify_updated(subject, name=None)`: thread-safe, non-blocking "resource updated" call for a subject
+  resource (or its index); a no-op while no server runs. `SvcClient.watch_resource(subject, name=None)` yields the
+  resource now and after each update.
+
+### Fixed
+- A registered `subject_index` handler now scopes the `sources` of the index resource and of the
+  `svckit.subject.sources` event; unknown source ids are dropped. Without a handler all sources are listed.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

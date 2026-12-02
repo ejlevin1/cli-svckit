@@ -39,7 +39,7 @@ def make_service(fail_on_index: bool = False) -> Service:
     async def index(subject: str) -> SubjectIndex:
         if fail_on_index:
             raise AssertionError("handler must not be called")
-        return SubjectIndex(subject=subject, resources=(LOG,))
+        return SubjectIndex(subject=subject, resources=(LOG,), sources=(svc.sources["run"].info(),))
 
     @svc.subject_resource(LOG)
     async def log(subject: str) -> Content:
