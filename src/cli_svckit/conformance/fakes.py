@@ -56,6 +56,7 @@ class FakeClient:
         self.contents: dict[str, Content] = {"summary": Content("application/json", text="{}", ttl_ms=1000)}
         self.closed = False
         self._health_changed = asyncio.Event()
+        self._version = 0
 
     async def _enter(self, name: str, *, action: bool = False) -> None:
         self.calls[name] += 1
@@ -69,6 +70,7 @@ class FakeClient:
     def set_up(self, up: bool) -> None:
         """Change the reported process state and wake ``watch_health``."""
         self.up = up
+        self._version += 1
         self._health_changed.set()
 
     def _health(self) -> Health:
@@ -87,11 +89,14 @@ class FakeClient:
         return self._health()
 
     async def watch_health(self) -> AsyncIterator[Health]:
-        yield await self.health()
+        seen = -1
         while not self.closed:
+            if self._version != seen:
+                seen = self._version
+                yield await self.health()
+                continue
             self._health_changed.clear()
             await self._health_changed.wait()
-            yield self._health()
 
     async def call(
         self, action: Action, args: Mapping[str, JSON] | None = None, *, on_progress: ProgressCallback | None = None

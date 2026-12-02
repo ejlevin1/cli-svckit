@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 
 from cli_svckit.api.service import Service
+from cli_svckit.conformance._core import Options
 from cli_svckit.conformance.report import Report
 from cli_svckit.conformance.runner import check_command, check_service
 
@@ -36,12 +37,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     check = sub.add_parser("check", help="check a provider of profile svc/1")
     check.add_argument("--in-process", metavar="module:attr", help="check this Service in-process (fast)")
+    check.add_argument(
+        "--only", action="append", default=[], metavar="PREFIX", help="run only checks with this id prefix"
+    )
     check.add_argument("--json", action="store_true", help="print the report as JSON")
     ns = parser.parse_args(args)
     if ns.in_process is None and not command:
         parser.error("give --in-process module:attr or `-- <tool> svc mcp`")
+    opts = Options(only=tuple(ns.only)) if ns.in_process else Options(timeout_s=30, only=tuple(ns.only))
     try:
-        report: Report = check_service(load_service(ns.in_process)) if ns.in_process else check_command(command)
+        report: Report = (
+            check_service(load_service(ns.in_process), options=opts)
+            if ns.in_process
+            else check_command(command, options=opts)
+        )
     except (ValueError, ImportError, AttributeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

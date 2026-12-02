@@ -93,11 +93,21 @@ async def _with_source(t: Target, body: Callable[[str], Awaitable[str | None]]) 
 async def events_list(t: Target) -> str:
     ext = (await t.extensions()).get(EVENTS_EXT)
     expect(isinstance(ext, dict), f"capabilities.extensions has no {EVENTS_EXT!r}")
-    from cli_svckit._mcp.events import McpEventsClient
+    from cli_svckit.api.types import PROTOCOL_VERSION
 
-    events = await t.client._session.live_events()
-    assert isinstance(events, McpEventsClient)
-    names = [ti.name for ti in await events.list_types()]
+    # The kit sends its own request envelope so that this check measures the provider (stateless HTTP needs it).
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {EVENTS_EXT: {}}},
+    }
+    raw = await t.raw()
+    try:
+        answer = await raw.session._dispatcher.send_raw_request("events/list", {"_meta": meta}, None)
+    except Exception as exc:
+        if t.transport == "http" and "mcp-method header" in str(exc):
+            raise Skip("stateless HTTP needs per-request routing headers the kit's raw request cannot send") from exc
+        raise
+    names = [str(e["name"]) for e in answer["events"]]
     expect(FRAME_EVENT in names, f"events/list lacks {FRAME_EVENT!r}: {names}")
     return ", ".join(names)
 

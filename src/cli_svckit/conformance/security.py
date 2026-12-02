@@ -10,12 +10,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from cli_svckit.api.types import Endpoint
-from cli_svckit.conformance._core import Fail, Skip, Target, expect, run_checks
+from cli_svckit.conformance._core import Fail, Skip, Target, expect, run_checks, wanted
 from cli_svckit.conformance.report import CheckResult
 
 Probe = Callable[[str, Mapping[str, str]], Awaitable[tuple[int, dict[str, str]]]]
 """``async (method, headers) -> (status, lower-cased response headers)``: one request to the MCP path."""
 
+LOOSE_ID = "endpoint.loose-token-file-refused"
 EVIL_ORIGIN = "http://origin.example.com"
 
 
@@ -119,7 +120,7 @@ async def looser_token_refused() -> CheckResult:
     from cli_svckit._mcp.client import Connectors
     from cli_svckit.consumer import SvcClient
 
-    cid = "endpoint.loose-token-file-refused"
+    cid = LOOSE_ID
     if not hasattr(os, "getuid"):
         return CheckResult(cid, True, "skipped: POSIX permissions only")
     with tempfile.TemporaryDirectory(prefix="svckit-kit-") as tmp:
@@ -160,7 +161,8 @@ async def looser_token_refused() -> CheckResult:
 async def run_security(probe: Probe, token: str, target: Target, *, valid_request: bool) -> list[CheckResult]:
     """Run the endpoint checks plus the loose-token-file check."""
     results = await run_checks(security_checks(probe, token, valid_request=valid_request), target)
-    results.append(await looser_token_refused())
+    if wanted(target.options, LOOSE_ID):
+        results.append(await looser_token_refused())
     return results
 
 

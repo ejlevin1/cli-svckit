@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from cli_svckit.api.service import Service
 from cli_svckit.api.types import McpInfo, ServiceState
 from cli_svckit.conformance import contract, security
-from cli_svckit.conformance._core import Fail, Options, Target, expect, run_checks
+from cli_svckit.conformance._core import Fail, Options, Target, expect, run_checks, wanted
 from cli_svckit.conformance.events import EVENTS_CHECKS
 from cli_svckit.conformance.provider import PROVIDER_CHECKS, _validate
 from cli_svckit.conformance.report import CheckResult, Report
@@ -25,7 +25,7 @@ _TOKEN = "kit-token-0123456789"  # synthetic: only used against an in-process ap
 # --- mcp info -------------------------------------------------------------------------------------------------------
 
 
-async def _info_checks(doc: Any) -> list[CheckResult]:
+async def _info_checks(doc: Any, options: Options) -> list[CheckResult]:
     async def schema(_: Target) -> str:
         _validate("mcp-info.v1", doc)
         return "validates"
@@ -40,7 +40,7 @@ async def _info_checks(doc: Any) -> list[CheckResult]:
         expect(info.service.up or info.endpoint is None, "an endpoint is listed while the service is down")
         return "up" if info.service.up else "down"
 
-    t: Any = None
+    t = Target(None, "info", options)  # type: ignore[arg-type]
     return await run_checks([("mcp-info.schema", schema), ("mcp-info.shape", shape)], t)
 
 
@@ -94,7 +94,7 @@ async def acheck_service(service: Service, *, options: Options | None = None) ->
         target = Target(client, "memory", opts, service=service, reads=counts)
         try:
             results += await run_checks(PROVIDER_CHECKS, target)
-            results += await _info_checks(info_document(service).to_json())
+            results += await _info_checks(info_document(service).to_json(), opts)
             probe = security.asgi_probe(build_app(service, _TOKEN))
             results += await security.run_security(probe, _TOKEN, target, valid_request=False)
             results += await contract.contract_in_process(target)
@@ -134,6 +134,25 @@ def check_service(service: Service, *, options: Options | None = None) -> Report
 # --- real process ---------------------------------------------------------------------------------------------------
 
 
+PROXY_CHECKS = frozenset(
+    {
+        "tools.schemas",
+        "tools.annotations",
+        "resources.health",
+        "resources.doctor-leases",
+        "ops.progress",
+        "plain-client",
+    }
+)
+"""What a plain stdio client must get from `svc mcp` while the service runs (it proxies to the endpoint)."""
+
+
+async def _proxy_sees_service(t: Target) -> str:
+    health = await t.client.health()
+    expect(health.service.up, "stdio shows the service down while `mcp info` reports it up (not proxied)")
+    return "health reports the running service"
+
+
 def tool_prefix(argv: Sequence[str]) -> list[str]:
     """``[tool, "svc", "mcp"]`` -> ``[tool]`` (a command without the trailing ``svc mcp`` is returned as is)."""
     args = list(argv)
@@ -163,10 +182,10 @@ async def acheck_command(argv: Sequence[str], *, options: Options | None = None)
     except ValueError as exc:
         results.append(CheckResult("mcp-info.schema", False, f"exit {code}: not a valid document ({exc})"))
         return Report(tuple(results), " ".join(prefix))
-    results += await _info_checks(doc)
+    results += await _info_checks(doc, opts)
 
     async def stdio_runner(_: Sequence[str]) -> str:
-        return json.dumps({**doc, "endpoint": None})
+        return json.dumps({**doc, "endpoint": None, "stdio": [*prefix, "svc", "mcp"]})
 
     async def no_http(*_: Any) -> Any:
         raise Fail("HTTP was not requested for this pass")
@@ -176,7 +195,11 @@ async def acheck_command(argv: Sequence[str], *, options: Options | None = None)
     )
     try:
         t = Target(stdio_client, "stdio", opts, argv=prefix)
-        results += await run_checks([*PROVIDER_CHECKS, *EVENTS_CHECKS], t, prefix="stdio:")
+        if info.service.up:  # `svc mcp` proxies to the running service: a plain stdio client's view
+            results += await run_checks([c for c in PROVIDER_CHECKS if c[0] in PROXY_CHECKS], t, prefix="stdio:")
+            results += await run_checks([("proxy.sees-live-service", _proxy_sees_service)], t, prefix="stdio:")
+        else:
+            results += await run_checks([*PROVIDER_CHECKS, *EVENTS_CHECKS], t, prefix="stdio:")
     finally:
         await stdio_client.aclose()
 
@@ -186,7 +209,8 @@ async def acheck_command(argv: Sequence[str], *, options: Options | None = None)
         results.append(
             CheckResult("http:endpoint", True, "skipped: mcp info reports no endpoint (service not running)")
         )
-    results.append(await contract.contract_command(prefix))
+    if wanted(opts, "contract-1.0.assert-conforms"):
+        results.append(await contract.contract_command(prefix))
     return Report(tuple(results), " ".join(prefix))
 
 

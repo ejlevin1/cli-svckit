@@ -85,7 +85,11 @@ def build_reference(*, state_dir: Path | None = None, up: bool | None = None) ->
     def leases(op: str, params: Mapping[str, JSON]) -> dict[str, JSON]:
         if op == "list":
             return {"leases": []}
-        return {"op": op}
+        if op == "prepare":
+            held = params.get("op")
+            op_id = held.get("id", "") if isinstance(held, Mapping) else ""
+            return {"state": "ready", "op_id": op_id, "quiesced": True, "in_flight": []}
+        return {"state": "resumed", "actions": []}
 
     async def short(ctx: ActionContext, args: Mapping[str, JSON]) -> ActionResult:
         await ctx.progress(1, 2, "working")

@@ -20,6 +20,11 @@ PROFILE_EXT = "io.github.ejlevin1.svckit/profile"
 EVENTS_EXT = "io.modelcontextprotocol/events"
 
 
+def wanted(options: Options, check_id: str) -> bool:
+    """True when ``options.only`` is empty or ``check_id`` starts with one of its prefixes."""
+    return not options.only or any(check_id.startswith(p) for p in options.only)
+
+
 class Fail(AssertionError):
     """A check failed; the message is the detail."""
 
@@ -44,6 +49,8 @@ class Options:
     flood_rate: int = 200
     flood_s: float = 1.0
     ring_overflow: int = 300
+    only: tuple[str, ...] = ()
+    """Run only checks whose id starts with one of these prefixes (all when empty)."""
 
 
 @dataclass
@@ -113,6 +120,8 @@ async def run_checks(checks: CheckList, target: Target, *, prefix: str = "") -> 
     """Run every check; a raised :class:`Fail`/exception fails it, :class:`Skip` skips it. Never raises."""
     out: list[CheckResult] = []
     for cid, fn in checks:
+        if not wanted(target.options, cid):
+            continue
         try:
             detail = await fn(target)
             out.append(CheckResult(prefix + cid, True, detail or ""))
