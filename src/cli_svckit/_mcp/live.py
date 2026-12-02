@@ -1,0 +1,335 @@
+"""Live sources over the Events extension, plus the ``<tool>://live/{source}`` resources.
+
+Event types:
+
+* ``svckit.live.frame`` (args ``{source, frames?}``): every ``Source.emit`` becomes one occurrence whose ``data`` is a
+  CloudEvents 1.0 object (type ``dev.svckit.live.<frame>``). One :class:`_Feed` (scheduler + pump) exists per
+  distinct (source, frames) key while it has subscribers: the first subscriber attaches to the source (which runs
+  the source's ``on_first``), the last one detaches (``on_last``).
+* ``svckit.subject.sources`` (args ``{subject}`` or ``{pattern}``): the sources offered for a subject; an occurrence
+  is published when that set (or a source's ``active`` flag) changes. A source that ended while it has a live
+  subscriber is reported at once; providers that create a source late call ``notify_updated`` for the subject URI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fnmatch
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError
+from mcp.server.mcpserver.resources.templates import ResourceSecurity
+
+from cli_svckit._mcp.events import EventsError
+from cli_svckit._mcp.events.server import canonical_key
+from cli_svckit.api.types import Frame, FrameType
+from cli_svckit.live import (
+    CTRF_SPEC_VERSION,
+    GENAI_SEMCONV_VERSION,
+    FrameScheduler,
+    Outgoing,
+    Priority,
+    Redactor,
+    ctrf_report,
+    enforce_size,
+    log_lines,
+    redact,
+    status,
+    to_cloudevent,
+)
+from cli_svckit.subjects import match_subject, validate_subject
+
+if TYPE_CHECKING:
+    from cli_svckit._mcp.server import FeatureContext
+    from cli_svckit.api.service import Source
+
+FRAME_EVENT = "svckit.live.frame"
+SOURCES_EVENT = "svckit.subject.sources"
+DEFAULT_RATE = 20.0
+KNOWN_FRAMES = [t.value for t in FrameType]
+
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def _kind(frame: Frame) -> str:
+    return frame.type.value if isinstance(frame.type, FrameType) else frame.type
+
+
+def frame_key(args: dict[str, Any]) -> str:
+    """Canonical key of ``svckit.live.frame`` arguments (validates their shape)."""
+    source = args.get("source")
+    frames = args.get("frames")
+    if not isinstance(source, str) or not source:
+        raise EventsError("svckit.live.frame needs a 'source' string")
+    if frames is not None and (not isinstance(frames, list) or not all(isinstance(f, str) for f in frames)):
+        raise EventsError("'frames' must be an array of strings")
+    return canonical_key({"source": source, "frames": sorted(set(frames or []))})
+
+
+def sources_key(args: dict[str, Any]) -> str:
+    """Canonical key of ``svckit.subject.sources`` arguments: exactly one of ``subject`` / ``pattern``."""
+    subject, pattern = args.get("subject"), args.get("pattern")
+    if (subject is None) == (pattern is None) or not isinstance(subject if pattern is None else pattern, str):
+        raise EventsError("svckit.subject.sources needs exactly one of 'subject' or 'pattern' (a string)")
+    return canonical_key({"subject": subject} if pattern is None else {"pattern": pattern})
+
+
+class _Feed:
+    """One (source, frame filter): listens to the source, schedules frames, publishes occurrences."""
+
+    def __init__(self, live: _Live, key: str, source: Source, frames: frozenset[str], traceparent: str | None) -> None:
+        self.live = live
+        self.key = key
+        self.source = source
+        self.frames = frames
+        self.traceparent = traceparent
+        self.loop = asyncio.get_running_loop()
+        self.scheduler = FrameScheduler(rate=live.rate, clock=live.clock)
+        self.gaps = 0
+        self._dirty = False
+        self.task = self.loop.create_task(self.scheduler.run(self._write, sleep=live.sleep))
+        self.detach = source.add_listener(self._on_frame)
+
+    def stop(self) -> None:
+        self.detach()
+        self.scheduler.close()
+        self.task.cancel()
+
+    # source listener: may run in any thread
+    def _on_frame(self, frame: Frame | None) -> None:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self.loop:
+            self._accept(frame)
+        else:
+            self.loop.call_soon_threadsafe(self._accept, frame)
+
+    def _accept(self, frame: Frame | None) -> None:
+        if frame is None:
+            frame = status("ended", id="end", time=self.live.wall())
+            self.loop.call_soon(self.live.refresh)  # the sources event of subscribed subjects reports active=false
+        else:
+            kept = redact(frame, self.live.redactor)
+            if kept is None or (self.frames and _kind(kept) not in self.frames):
+                return
+            frame = enforce_size(kept)
+        self.scheduler.put(frame)
+        if not self._dirty:
+            self._dirty = True
+            self.scheduler.put_resource(self.live.resource_uris(self.source.id))
+
+    async def _write(self, out: Outgoing) -> None:
+        if out.priority is Priority.RESOURCE:
+            self._dirty = False
+            for uri in out.payload:
+                self.live.ctx.notify_updated(uri)
+            return
+        frame = out.frame
+        if frame is None:
+            return
+        if frame.id is None:
+            self.gaps += 1
+            frame = Frame(frame.type, frame.data, time=frame.time or self.live.wall(), id=f"gap-{self.gaps}")
+        doc = to_cloudevent(frame, self.source.id, self.traceparent)
+        if out.truncated:
+            doc["truncated"] = True
+        self.live.events.publish(FRAME_EVENT, doc, key=self.key)
+
+
+class _Live:
+    def __init__(
+        self,
+        ctx: FeatureContext,
+        events: Any,
+        *,
+        rate: float,
+        clock: Callable[[], float],
+        wall: Callable[[], float],
+        sleep: Sleep,
+        redactor: Redactor | None,
+    ) -> None:
+        self.ctx = ctx
+        self.events = events
+        self.rate = rate
+        self.clock = clock
+        self.wall = wall
+        self.sleep = sleep
+        self.redactor = redactor
+        self.feeds: dict[str, _Feed] = {}
+        self.source_keys: dict[str, dict[str, Any]] = {}
+        self.fingerprints: dict[str, str] = {}
+        self.prefix = f"{ctx.service.tool}://live/"
+
+    def resource_uris(self, source: str) -> list[str]:
+        base = f"{self.prefix}{source}"
+        return [base, f"{base}/log", f"{base}/results"]
+
+    # -- svckit.live.frame ------------------------------------------------------------------------------------
+    def frame_on_first(self, key: str, args: dict[str, Any]) -> None:
+        source = self.ctx.service.sources.get(args["source"])
+        if source is None:
+            raise EventsError(f"unknown live source: {args['source']}")
+        from cli_svckit._mcp.server import current_trace
+
+        trace = current_trace()
+        feed = _Feed(self, key, source, frozenset(args.get("frames") or ()), trace.traceparent if trace else None)
+        self.feeds[key] = feed
+
+    def frame_on_last(self, key: str, args: dict[str, Any]) -> None:
+        feed = self.feeds.pop(key, None)
+        if feed is not None:
+            feed.stop()
+
+    # -- svckit.subject.sources -------------------------------------------------------------------------------
+    def served(self, args: dict[str, Any]) -> bool:
+        service = self.ctx.service
+        if "subject" in args:
+            try:
+                validate_subject(args["subject"])
+            except ValueError:
+                return False
+            return bool(match_subject(args["subject"], service.subjects))
+        return any(fnmatch.fnmatchcase(p.glob, args["pattern"]) or p.glob == args["pattern"] for p in service.subjects)
+
+    def sources_doc(self, args: dict[str, Any]) -> dict[str, Any]:
+        infos = [s.info().to_json() for s in self.ctx.service.sources.values()] if self.served(args) else []
+        return {**args, "sources": infos}
+
+    def refresh(self) -> None:
+        """Publish the sources of every watched subject whose set changed since the last publish."""
+        for key, args in list(self.source_keys.items()):
+            doc = self.sources_doc(args)
+            fp = json.dumps(doc, sort_keys=True)
+            if self.fingerprints.get(key) != fp:
+                self.fingerprints[key] = fp
+                self.events.publish(SOURCES_EVENT, doc, key=key)
+
+    def sources_on_first(self, key: str, args: dict[str, Any]) -> None:
+        self.source_keys[key] = dict(args)
+        self.fingerprints.pop(key, None)
+        asyncio.get_running_loop().call_soon(self.refresh)  # after the stream computed its start position
+
+    def sources_on_last(self, key: str, args: dict[str, Any]) -> None:
+        self.source_keys.pop(key, None)
+        self.fingerprints.pop(key, None)
+
+    def on_updated(self, uri: str) -> None:
+        if self.source_keys and uri.startswith(f"{self.ctx.service.tool}://subject/"):
+            self.refresh()
+
+
+def install(
+    ctx: FeatureContext,
+    *,
+    rate: float = DEFAULT_RATE,
+    clock: Callable[[], float] = time.monotonic,
+    wall: Callable[[], float] = time.time,
+    sleep: Sleep = asyncio.sleep,
+    redactor: Redactor | None = None,
+) -> None:
+    """Register the live event types and resources; needs the events feature (a no-op without it)."""
+    events = getattr(ctx, "events", None)
+    if events is None:
+        return
+    service = ctx.service
+    live = _Live(
+        ctx,
+        events,
+        rate=rate,
+        clock=clock,
+        wall=wall,
+        sleep=sleep,
+        redactor=redactor or getattr(service, "redactor", None),
+    )
+    events.register_type(
+        FRAME_EVENT,
+        input_schema={
+            "type": "object",
+            "properties": {"source": {"type": "string"}, "frames": {"type": "array", "items": {"type": "string"}}},
+            "required": ["source"],
+        },
+        on_first=live.frame_on_first,
+        on_last=live.frame_on_last,
+        key_for=frame_key,
+    )
+    events.register_type(
+        SOURCES_EVENT,
+        input_schema={"type": "object", "properties": {"subject": {"type": "string"}, "pattern": {"type": "string"}}},
+        on_first=live.sources_on_first,
+        on_last=live.sources_on_last,
+        key_for=sources_key,
+    )
+    ctx.add_resource_listener(live.on_updated)
+    ctx.settings["live"] = {
+        **ctx.settings.get("live", {}),
+        "frames": KNOWN_FRAMES,
+        "cloudevents": "1.0",
+        "ctrf": CTRF_SPEC_VERSION,
+        "genai": GENAI_SEMCONV_VERSION,
+    }
+    _install_resources(ctx, live)
+
+
+def _install_resources(ctx: FeatureContext, live: _Live) -> None:
+    mcp = ctx.mcp
+    service = ctx.service
+    security = ResourceSecurity(exempt_params={"source"})
+
+    def find(source: str) -> Source:
+        found = service.sources.get(source)
+        if found is None:
+            raise ResourceNotFoundError(f"no live source {source!r}")
+        return found
+
+    def frames_of(source: Source) -> list[Frame]:
+        kept = (redact(f, live.redactor) for f in source.snapshot())
+        return [f for f in kept if f is not None]
+
+    @mcp.resource(
+        f"{live.prefix}{{source}}",
+        name="live-snapshot",
+        title="Live source snapshot",
+        description="Source info and its buffered frames; readable after the source ended.",
+        mime_type="application/json",
+        security=security,
+    )
+    async def snapshot(source: str) -> str:
+        src = find(source)
+        return json.dumps(
+            {
+                "source": src.info().to_json(),
+                "dropped": src.dropped,
+                "last_id": src.last_id,
+                "frames": [f.to_json() for f in frames_of(src)],
+            }
+        )
+
+    @mcp.resource(
+        f"{live.prefix}{{source}}/log",
+        name="live-log",
+        title="Live source log tail",
+        description="The last log lines of the source (one `SEVERITY body` per line).",
+        mime_type="text/plain",
+        security=security,
+    )
+    async def log_tail(source: str) -> str:
+        return "\n".join(log_lines(frames_of(find(source)))) + "\n"
+
+    @mcp.resource(
+        f"{live.prefix}{{source}}/results",
+        name="live-results",
+        title="Live source test results",
+        description="CTRF 0.3.0 summary of the test frames of the source.",
+        mime_type="application/json",
+        security=security,
+    )
+    async def results(source: str) -> str:
+        return json.dumps(ctrf_report(frames_of(find(source)), tool=service.tool))
+
+
+__all__ = ["FRAME_EVENT", "SOURCES_EVENT", "frame_key", "install", "sources_key"]
