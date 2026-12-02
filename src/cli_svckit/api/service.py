@@ -1,0 +1,552 @@
+"""Provider side: describe a service with :class:`Service` and its decorators; nothing here talks to a transport.
+
+``Service`` only stores registrations. The private server reads them; :func:`serve_http` and
+:func:`cli_svckit.api.cli.make_cli` load the server lazily.
+
+Example::
+
+    service = Service("example-tool", version="1.2.0", state_dir=Path("~/.example-tool").expanduser())
+
+    @service.action(Action.START)
+    async def start(ctx: ActionContext, args: Mapping[str, JSON]) -> ActionResult:
+        await ctx.progress(1, 2, "starting")
+        return ActionResult(ok=True, message="started")
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import inspect
+import threading
+import time
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, TypeVar
+
+from cli_svckit.api.types import (
+    DEFAULT_HINTS,
+    HEALTH_SCHEMA,
+    JSON,
+    PROFILE,
+    PROFILE_REVISION,
+    PROTOCOL_VERSION,
+    Action,
+    ActionError,
+    ActionHints,
+    ActionResult,
+    Content,
+    Frame,
+    FrameType,
+    Health,
+    OpHandle,
+    OpState,
+    OpStatus,
+    ResourceSpec,
+    ServiceState,
+    SourceInfo,
+    SubjectIndex,
+    SubjectPattern,
+)
+from cli_svckit.contract.envelope import new_op_id
+
+ProgressReporter = Callable[[float, "float | None", str], Awaitable[None]]
+"""``async (done, total, message)``: how the server forwards :meth:`ActionContext.progress`."""
+
+ActionHandler = Callable[["ActionContext", Mapping[str, JSON]], Awaitable["ActionResult | OpHandle"]]
+"""``async (ctx, args) -> ActionResult | OpHandle``."""
+HealthHandler = Callable[[], Awaitable[Health]]
+"""``async () -> Health``: cheap, called often."""
+DoctorHandler = Callable[["ActionContext", bool], Awaitable[Health]]
+"""``async (ctx, deep) -> Health``: thorough checks; may report progress."""
+SubjectIndexHandler = Callable[[str], Awaitable[SubjectIndex]]
+"""``async (subject) -> SubjectIndex``."""
+SubjectResourceHandler = Callable[[str], Awaitable[Content]]
+"""``async (subject) -> Content``."""
+FrameListener = Callable[["Frame | None"], None]
+"""Called with each emitted frame, and with ``None`` once when the source ends. Must not block."""
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+class MissingFeature(RuntimeError):
+    """A part of the library this call needs is not available in this build (exit code 2 in the CLI)."""
+
+
+def load_join(module: str, attr: str) -> Any:
+    """Import ``module`` lazily and return ``attr``; raise :class:`MissingFeature` when the module is absent.
+
+    Only a missing ``module`` itself (or a parent package) maps to MissingFeature; an ImportError raised inside an
+    existing module propagates unchanged.
+    """
+    try:
+        mod = importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        parts = module.split(".")
+        prefixes = {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        if exc.name in prefixes:
+            raise MissingFeature(f"{module} is not available in this build of cli-svckit") from exc
+        raise
+    try:
+        return getattr(mod, attr)
+    except AttributeError:
+        raise MissingFeature(f"{module}.{attr} is not available in this build of cli-svckit") from None
+
+
+# --- operations -----------------------------------------------------------------------------------------------------
+
+
+class _Watch:
+    """Latest-value mailbox of one ``listen`` call: progress updates coalesce, the terminal status is never lost."""
+
+    def __init__(self) -> None:
+        self.latest: OpStatus | None = None
+        self.changed = asyncio.Event()
+
+    def push(self, status: OpStatus) -> None:
+        self.latest = status
+        self.changed.set()
+
+
+class OpStore:
+    """In-memory registry of long-running operations (one event loop; no method blocks).
+
+    ``start`` returns a handle, ``update``/``finish`` change it, ``get`` reads it and ``listen`` follows it until it
+    reaches a terminal state. Finished operations are kept up to ``keep_finished`` (oldest dropped first).
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.time, keep_finished: int = 256) -> None:
+        self._clock = clock
+        self._keep = keep_finished
+        self._ops: dict[str, OpStatus] = {}
+        self._finished: deque[str] = deque()
+        self._watches: dict[str, set[_Watch]] = {}
+
+    def start(self, action: Action | str, message: str = "") -> OpHandle:
+        """Register a new working operation for ``action`` and return its handle."""
+        op_id = new_op_id(self._clock)
+        while op_id in self._ops:
+            op_id = new_op_id(self._clock)
+        handle = OpHandle(id=op_id, action=Action(action))
+        self._ops[op_id] = OpStatus(handle=handle, state=OpState.WORKING, message=message)
+        return handle
+
+    def get(self, handle: OpHandle | str) -> OpStatus | None:
+        """Return the current status (by handle or id), or None when unknown or evicted."""
+        return self._ops.get(handle if isinstance(handle, str) else handle.id)
+
+    def _require(self, handle: OpHandle | str) -> OpStatus:
+        status = self.get(handle)
+        if status is None:
+            raise KeyError(f"unknown operation {handle if isinstance(handle, str) else handle.id!r}")
+        return status
+
+    def _set(self, status: OpStatus) -> None:
+        self._ops[status.handle.id] = status
+        for watch in self._watches.get(status.handle.id, ()):
+            watch.push(status)
+
+    def update(self, handle: OpHandle | str, *, progress: float | None = None, message: str | None = None) -> OpStatus:
+        """Record progress (0..1, clamped) and/or a message on a working operation. Finished ones are left as is."""
+        status = self._require(handle)
+        if status.state.terminal:
+            return status
+        if progress is not None:
+            progress = min(1.0, max(0.0, float(progress)))
+        new = replace(
+            status,
+            progress=status.progress if progress is None else progress,
+            message=status.message if message is None else message,
+        )
+        self._set(new)
+        return new
+
+    def finish(
+        self,
+        handle: OpHandle | str,
+        *,
+        result: ActionResult | None = None,
+        error: ActionError | None = None,
+        cancelled: bool = False,
+        message: str | None = None,
+    ) -> OpStatus:
+        """Finish an operation: ``completed`` with ``result``, ``failed`` with ``error`` or ``cancelled``.
+
+        A ``result`` with ``ok=False`` also counts as failed. Finishing twice keeps the first outcome.
+        """
+        status = self._require(handle)
+        if status.state.terminal:
+            return status
+        if sum((result is not None, error is not None, cancelled)) != 1:
+            raise ValueError("finish needs exactly one of result, error or cancelled")
+        if cancelled:
+            state = OpState.CANCELLED
+        elif error is not None:
+            state = OpState.FAILED
+        else:
+            assert result is not None
+            state = OpState.COMPLETED if result.ok else OpState.FAILED
+        if message is None:
+            message = error.message if error is not None else (result.message if result is not None else "cancelled")
+        new = replace(
+            status,
+            state=state,
+            progress=1.0 if state is OpState.COMPLETED else status.progress,
+            message=message,
+            result=result,
+            error=None if error is None else error.to_json(),
+        )
+        self._set(new)
+        self._finished.append(new.handle.id)
+        while len(self._finished) > self._keep:
+            old = self._finished.popleft()
+            self._ops.pop(old, None)
+        return new
+
+    async def listen(self, handle: OpHandle | str) -> AsyncIterator[OpStatus]:
+        """Yield the current status, then each change (intermediate progress may coalesce) until terminal."""
+        status = self._require(handle)
+        op_id = status.handle.id
+        watch = _Watch()
+        self._watches.setdefault(op_id, set()).add(watch)
+        try:
+            yield status
+            last = status
+            while not last.state.terminal:
+                await watch.changed.wait()
+                watch.changed.clear()
+                current = watch.latest
+                if current is None or current == last:
+                    continue
+                last = current
+                yield current
+        finally:
+            watches = self._watches.get(op_id)
+            if watches is not None:
+                watches.discard(watch)
+                if not watches:
+                    del self._watches[op_id]
+
+
+@dataclass
+class ActionContext:
+    """What an action handler gets besides its arguments.
+
+    ``progress`` forwards to the caller (when it asked for progress) and, when the action runs as an operation
+    (``op`` set), records it in ``ops``.
+    """
+
+    service: Service
+    action: Action
+    ops: OpStore = field(default_factory=OpStore)
+    op: OpHandle | None = None
+    reporter: ProgressReporter | None = None
+
+    async def progress(self, done: float, total: float | None = None, message: str = "") -> None:
+        """Report progress: ``done`` of ``total`` units (total unknown when None)."""
+        if self.op is not None:
+            fraction = done / total if total else None
+            self.ops.update(self.op, progress=fraction, message=message)
+        if self.reporter is not None:
+            await self.reporter(done, total, message)
+
+
+# --- live sources ---------------------------------------------------------------------------------------------------
+
+
+class Source:
+    """A live stream of frames. ``emit`` never blocks: frames go to listeners and a bounded snapshot buffer.
+
+    Frames without ``id``/``time`` are stamped (``id`` is a per-source counter). When the buffer is full the oldest
+    frame is dropped and counted in :attr:`dropped`. ``on_first``/``on_last`` run when the first listener attaches
+    and the last one leaves (start/stop producing).
+    """
+
+    def __init__(
+        self,
+        id: str,
+        *,
+        title: str,
+        frames: Iterable[FrameType | str],
+        on_first: Callable[[], None] | None = None,
+        on_last: Callable[[], None] | None = None,
+        snapshot_size: int = 256,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        if snapshot_size < 1:
+            raise ValueError("snapshot_size must be >= 1")
+        self.id = id
+        self.title = title
+        self.frames: tuple[FrameType | str, ...] = tuple(frames)
+        self._on_first = on_first
+        self._on_last = on_last
+        self._clock = clock
+        self._buffer: deque[Frame] = deque(maxlen=snapshot_size)
+        self._listeners: list[FrameListener] = []
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._dropped = 0
+        self._ended = False
+
+    @property
+    def active(self) -> bool:
+        """False once :meth:`end` was called."""
+        return not self._ended
+
+    @property
+    def dropped(self) -> int:
+        """Frames evicted from the snapshot buffer so far."""
+        return self._dropped
+
+    @property
+    def last_id(self) -> str | None:
+        """Id of the newest frame, or None before the first one."""
+        return None if self._seq == 0 else str(self._seq)
+
+    def info(self) -> SourceInfo:
+        """Return the :class:`SourceInfo` for an index."""
+        return SourceInfo(id=self.id, title=self.title, frames=self.frames, active=self.active)
+
+    def emit(self, frame: Frame) -> Frame:
+        """Append ``frame`` (stamped) and hand it to every listener. Returns the stamped frame.
+
+        Listener errors are swallowed (a broken listener is removed). Emitting after :meth:`end` raises
+        RuntimeError.
+        """
+        with self._lock:
+            if self._ended:
+                raise RuntimeError(f"source {self.id!r} has ended")
+            self._seq += 1
+            stamped = replace(
+                frame,
+                id=str(self._seq) if frame.id is None else frame.id,
+                time=self._clock() if frame.time is None else frame.time,
+            )
+            if len(self._buffer) == self._buffer.maxlen:
+                self._dropped += 1
+            self._buffer.append(stamped)
+            listeners = list(self._listeners)
+        self._deliver(listeners, stamped)
+        return stamped
+
+    def end(self) -> None:
+        """Mark the source finished and tell listeners (``None``). Idempotent."""
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            listeners = list(self._listeners)
+        self._deliver(listeners, None)
+
+    def _deliver(self, listeners: list[FrameListener], frame: Frame | None) -> None:
+        for listener in listeners:
+            try:
+                listener(frame)
+            except Exception:
+                self._drop(listener)
+
+    def _drop(self, listener: FrameListener) -> None:
+        last = False
+        with self._lock:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+                last = not self._listeners
+        if last and self._on_last is not None:
+            self._on_last()
+
+    def add_listener(self, listener: FrameListener) -> Callable[[], None]:
+        """Attach ``listener``; returns a function that detaches it. An ended source calls it with None at once."""
+        first = False
+        with self._lock:
+            ended = self._ended
+            if not ended:
+                self._listeners.append(listener)
+                first = len(self._listeners) == 1
+        if ended:
+            listener(None)
+            return lambda: None
+        if first and self._on_first is not None:
+            self._on_first()
+        return lambda: self._drop(listener)
+
+    def snapshot(self) -> tuple[Frame, ...]:
+        """Return the buffered frames, oldest first."""
+        with self._lock:
+            return tuple(self._buffer)
+
+    def frames_after(self, last_id: str | None) -> tuple[tuple[Frame, ...], bool]:
+        """Return buffered frames newer than ``last_id`` and whether some were lost (evicted or unknown id).
+
+        ``last_id=None`` returns the whole buffer; truncated is then True when frames were already dropped.
+        """
+        with self._lock:
+            frames = tuple(self._buffer)
+        if last_id is None:
+            return frames, self._dropped > 0
+        for i, f in enumerate(frames):
+            if f.id == last_id:
+                return frames[i + 1 :], False
+        if last_id == self.last_id:
+            return (), False
+        return frames, True
+
+
+# --- the service ----------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ActionRegistration:
+    """An action handler with its effective hints."""
+
+    action: Action
+    handler: ActionHandler
+    hints: ActionHints
+
+
+def _down() -> ServiceState:
+    return ServiceState(up=False, pid=None)
+
+
+class Service:
+    """Registrations of one service: actions, health, doctor, leases, subjects and live sources.
+
+    ``tool`` is the command name (``stdio`` is ``[tool, "svc", "mcp"]``); ``state_dir`` holds the endpoint token
+    file; ``state`` reports whether the service process runs (default: always down).
+    """
+
+    def __init__(
+        self,
+        tool: str,
+        *,
+        version: str,
+        title: str = "",
+        state_dir: Path | None = None,
+        subjects: Iterable[SubjectPattern] = (),
+        state: Callable[[], ServiceState] = _down,
+    ) -> None:
+        if not tool:
+            raise ValueError("tool must be a non-empty command name")
+        self.tool = tool
+        self.version = version
+        self.title = title or tool
+        self.state_dir = state_dir
+        self.subjects: tuple[SubjectPattern, ...] = tuple(subjects)
+        self._state = state
+        self.ops = OpStore()
+        self.actions: dict[Action, ActionRegistration] = {}
+        self.health_handler: HealthHandler | None = None
+        self.doctor_handler: DoctorHandler | None = None
+        self.leases_handler: Callable[..., Any] | None = None
+        self.subject_index_handler: SubjectIndexHandler | None = None
+        self.subject_resources: dict[str, tuple[ResourceSpec, SubjectResourceHandler]] = {}
+        self.sources: dict[str, Source] = {}
+
+    def service_state(self) -> ServiceState:
+        """Call the ``state`` callable."""
+        return self._state()
+
+    def action(self, action: Action | str, hints: ActionHints | None = None) -> Callable[[_F], _F]:
+        """Register ``async (ctx, args) -> ActionResult | OpHandle`` for ``action`` (hints default to the table)."""
+        act = Action(action)
+
+        def register(fn: _F) -> _F:
+            _need_async(fn, f"action {act.value}")
+            if act in self.actions:
+                raise ValueError(f"action {act.value!r} is already registered")
+            self.actions[act] = ActionRegistration(act, fn, hints or DEFAULT_HINTS[act])
+            return fn
+
+        return register
+
+    def health(self, fn: _F) -> _F:
+        """Register ``async () -> Health``."""
+        _need_async(fn, "health")
+        self.health_handler = _once(self.health_handler, fn, "health")
+        return fn
+
+    def doctor(self, fn: _F) -> _F:
+        """Register ``async (ctx, deep) -> Health``."""
+        _need_async(fn, "doctor")
+        self.doctor_handler = _once(self.doctor_handler, fn, "doctor")
+        return fn
+
+    def leases(self, fn: _F) -> _F:
+        """Register the lease-coordination hook used by the contract-1.0 ``prepare``/``complete`` bridge.
+
+        The callable's shape is defined by :mod:`cli_svckit.compat10`; ``Service`` only stores it.
+        """
+        self.leases_handler = _once(self.leases_handler, fn, "leases")
+        return fn
+
+    def subject_index(self, fn: _F) -> _F:
+        """Register ``async (subject) -> SubjectIndex``."""
+        _need_async(fn, "subject_index")
+        self.subject_index_handler = _once(self.subject_index_handler, fn, "subject_index")
+        return fn
+
+    def subject_resource(self, spec: ResourceSpec) -> Callable[[_F], _F]:
+        """Register ``async (subject) -> Content`` for the resource named ``spec.name``."""
+
+        def register(fn: _F) -> _F:
+            _need_async(fn, f"subject_resource {spec.name}")
+            if spec.name in self.subject_resources:
+                raise ValueError(f"subject resource {spec.name!r} is already registered")
+            self.subject_resources[spec.name] = (spec, fn)
+            return fn
+
+        return register
+
+    def source(
+        self,
+        id: str,
+        *,
+        title: str,
+        frames: Iterable[FrameType | str],
+        on_first: Callable[[], None] | None = None,
+        on_last: Callable[[], None] | None = None,
+    ) -> Source:
+        """Create and register a live :class:`Source`."""
+        if id in self.sources:
+            raise ValueError(f"source {id!r} is already registered")
+        src = Source(id, title=title, frames=frames, on_first=on_first, on_last=on_last)
+        self.sources[id] = src
+        return src
+
+    def context(self, action: Action | str, *, reporter: ProgressReporter | None = None) -> ActionContext:
+        """Return an :class:`ActionContext` for ``action`` bound to this service's op store."""
+        return ActionContext(service=self, action=Action(action), ops=self.ops, reporter=reporter)
+
+    def profile_settings(self) -> dict[str, JSON]:
+        """Return the ``profile.v1`` settings document (the live section stays empty here)."""
+        return {
+            "revision": PROFILE_REVISION,
+            "profile": PROFILE,
+            "mcp": PROTOCOL_VERSION,
+            "tool": self.tool,
+            "service_state": self.service_state().to_json(),
+            "subjects": [s.to_json() for s in self.subjects],
+            "health_schema": HEALTH_SCHEMA,
+            "live": {},
+        }
+
+
+def _need_async(fn: Callable[..., Any], what: str) -> None:
+    if not inspect.iscoroutinefunction(fn):
+        raise TypeError(f"{what} handler must be an async function")
+
+
+def _once(current: Any, fn: Any, what: str) -> Any:
+    if current is not None:
+        raise ValueError(f"{what} is already registered")
+    return fn
+
+
+async def serve_http(service: Service, *, unix_socket: bool = False, port: int = 0) -> None:
+    """Serve ``service`` on its local HTTP endpoint until cancelled (loads the private server lazily).
+
+    Raises :class:`MissingFeature` when the endpoint is not part of this build.
+    """
+    serve_endpoint = load_join("cli_svckit._mcp.http", "serve_endpoint")
+    await serve_endpoint(service, unix_socket=unix_socket, port=port)

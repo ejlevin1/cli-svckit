@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/mcp-info.v1.json",
+  "title": "svckit.mcp-info/1",
+  "description": "Output of `<tool> mcp info --json`: how a consumer connects to the service.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "svckit.mcp-info/1"
+    },
+    "protocol": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "up": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "up",
+        "pid"
+      ]
+    },
+    "endpoint": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "transport": {
+              "const": "streamable-http"
+            },
+            "url": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^http://127\\.0\\.0\\.1:[0-9]+/mcp$"
+                }
+              ]
+            },
+            "unixSocket": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tokenFile": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "transport",
+            "url",
+            "unixSocket",
+            "tokenFile"
+          ],
+          "anyOf": [
+            {
+              "properties": {
+                "url": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "properties": {
+                "unixSocket": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "stdio": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema",
+    "protocol",
+    "profile",
+    "service",
+    "endpoint",
+    "stdio"
+  ],
+  "examples": [
+    {
+      "schema": "svckit.mcp-info/1",
+      "protocol": "2026-07-28",
+      "profile": "svc/1",
+      "service": {
+        "up": true,
+        "pid": 4242
+      },
+      "endpoint": {
+        "transport": "streamable-http",
+        "url": "http://127.0.0.1:49152/mcp",
+        "unixSocket": null,
+        "tokenFile": "~/.example-tool/mcp.token"
+      },
+      "stdio": [
+        "example-tool",
+        "svc",
+        "mcp"
+      ]
+    },
+    {
+      "schema": "svckit.mcp-info/1",
+      "protocol": "2026-07-28",
+      "profile": "svc/1",
+      "service": {
+        "up": false,
+        "pid": null
+      },
+      "endpoint": null,
+      "stdio": [
+        "example-tool",
+        "svc",
+        "mcp"
+      ]
+    }
+  ]
+}

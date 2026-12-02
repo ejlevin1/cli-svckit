@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/frame-status.v1.json",
+  "title": "frame-status.v1",
+  "description": "A live `status` frame: the current state of what the source follows.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "status"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "number",
+      "minimum": 0
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "time",
+    "data"
+  ],
+  "examples": [
+    {
+      "type": "status",
+      "id": "1",
+      "time": 1795000000.0,
+      "data": {
+        "state": "running",
+        "message": "2 workers"
+      }
+    }
+  ]
+}
