@@ -20,6 +20,12 @@ All notable changes to this project are documented here. The format follows
 ### Rollback
 - To go back, pin `cli-svckit<0.2`; 0.1.x has no dependencies and ignores the new profile.
 
+## [0.1.2] - 2026-12-01
+
+### Added
+
+- Release workflow: tags `vX.Y.Z` publish to PyPI with Trusted Publishing (OIDC, no stored tokens); the tag must match the package version.
+
 ## [0.1.1]
 
 ### Added
