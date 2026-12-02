@@ -40,11 +40,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     check.add_argument(
         "--only", action="append", default=[], metavar="PREFIX", help="run only checks with this id prefix"
     )
+    check.add_argument(
+        "--allow-actions",
+        action="store_true",
+        help="real-process runs: also call start/stop/restart (stops a live service, starts a down one; "
+        "use on a throwaway instance only)",
+    )
     check.add_argument("--json", action="store_true", help="print the report as JSON")
     ns = parser.parse_args(args)
     if ns.in_process is None and not command:
         parser.error("give --in-process module:attr or `-- <tool> svc mcp`")
-    opts = Options(only=tuple(ns.only)) if ns.in_process else Options(timeout_s=30, only=tuple(ns.only))
+    opts = (
+        Options(only=tuple(ns.only))
+        if ns.in_process
+        else Options(timeout_s=30, only=tuple(ns.only), allow_actions=ns.allow_actions)
+    )
     try:
         report: Report = (
             check_service(load_service(ns.in_process), options=opts)

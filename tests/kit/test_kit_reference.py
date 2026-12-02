@@ -108,3 +108,60 @@ def test_cli_usage_errors() -> None:
 
 def test_load_service_accepts_factory() -> None:
     assert load_service("cli_svckit.conformance.reference:build_reference").tool == "example-tool"
+
+
+async def test_real_process_checks_make_no_mutating_call_by_default() -> None:
+    """Without allow_actions, a service-less Target (a real process) never calls start/stop/restart."""
+    from cli_svckit.api.types import Action
+    from cli_svckit.conformance._core import Skip, Target
+    from cli_svckit.conformance.provider import ops_handle, ops_progress, plain_client, service_down
+    from cli_svckit.consumer import SvcClient
+
+    service = build_reference()
+    client = SvcClient.in_process(service)
+    calls: list[Action] = []
+    real_call = client.call
+
+    async def counting(action: Action, *a: object, **kw: object) -> object:
+        calls.append(action)
+        return await real_call(action, *a, **kw)  # type: ignore[arg-type]
+
+    client.call = counting  # type: ignore[method-assign]
+    try:
+        for opts, allowed in ((Options(), False), (Options(allow_actions=True), True)):
+            calls.clear()
+            t = Target(client, "memory", opts)  # no service: behaves like a real process
+            if not allowed:
+                with pytest.raises(Skip):
+                    await ops_handle(t)
+            await ops_progress(t)
+            await plain_client(t)
+            try:
+                await service_down(t)
+            except Skip:
+                pass
+            mutating = {Action.START, Action.STOP, Action.RESTART} & set(calls)
+            assert bool(mutating) is allowed, (allowed, calls)
+    finally:
+        await client.aclose()
+
+
+def test_cli_allow_actions_flag_is_wired(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Options] = []
+
+    def fake(argv: object, *, options: Options) -> Report:
+        seen.append(options)
+        return Report((CheckResult("x", True, ""),), "t")
+
+    monkeypatch.setattr("cli_svckit.conformance.__main__.check_command", fake)
+    assert main(["check", "--", "tool", "svc", "mcp"]) == 0
+    assert main(["check", "--allow-actions", "--", "tool", "svc", "mcp"]) == 0
+    assert [o.allow_actions for o in seen] == [False, True]
+
+
+async def test_missing_tool_reports_a_failing_check_not_a_traceback() -> None:
+    from cli_svckit.conformance import acheck_command
+
+    report = await acheck_command(["/nonexistent/example-tool", "svc", "mcp"])
+    assert not report.ok
+    assert report.results[0].id == "mcp-info.schema"

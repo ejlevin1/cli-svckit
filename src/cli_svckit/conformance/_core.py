@@ -49,6 +49,9 @@ class Options:
     flood_rate: int = 200
     flood_s: float = 1.0
     ring_overflow: int = 300
+    allow_actions: bool = False
+    """Let ``check_command`` call mutating actions (start/stop/restart) on the real tool. Off by default: those
+    would stop a live service or start a down one. In-process runs act on a throwaway service and ignore this."""
     only: tuple[str, ...] = ()
     """Run only checks whose id starts with one of these prefixes (all when empty)."""
 
@@ -64,6 +67,11 @@ class Target:
     argv: Sequence[str] | None = None
     reads: dict[str, int] = field(default_factory=dict)
     cache: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def may_mutate(self) -> bool:
+        """True when start/stop/restart are safe to call: an in-process service, or ``allow_actions``."""
+        return self.service is not None or self.options.allow_actions
 
     async def raw(self) -> Any:
         """The SDK client of the control connection (the kit is the one place that reads wire details)."""

@@ -250,6 +250,8 @@ async def ops_progress(t: Target) -> str:
     for action in (Action.START, Action.INSTALL, Action.DOCTOR):
         if f"svc.{action.value}" not in tools:
             continue
+        if action is Action.START and not t.may_mutate:
+            continue
         seen: list[tuple[float, float | None, str]] = []
         args = {"dry_run": True} if action is Action.INSTALL else {}
         result = await t.client.call(action, args, on_progress=_collector(seen))
@@ -260,6 +262,8 @@ async def ops_progress(t: Target) -> str:
 
 
 async def ops_handle(t: Target) -> str:
+    if not t.may_mutate:
+        raise Skip("stop/restart would act on the real service (pass allow_actions / --allow-actions)")
     tools = await _tools(t)
     for action in (Action.STOP, Action.RESTART):
         if f"svc.{action.value}" not in tools:
@@ -305,7 +309,7 @@ async def plain_client(t: Target) -> str:
     for uri in ("svc://doctor", "svc://leases"):
         await _read(t, uri)
     tools = await _tools(t)
-    if "svc.stop" in tools:
+    if "svc.stop" in tools and t.may_mutate:
         handle = await t.client.call(Action.STOP)
         if isinstance(handle, OpHandle):
             for _ in range(200):
@@ -328,6 +332,8 @@ async def service_down(t: Target) -> str:
     expect(any(c.status is HealthStatus.FAIL for c in health.checks), "no failed check explains the down state")
     tools = await _tools(t)
     for action in (Action.START, Action.INSTALL, Action.DOCTOR):
+        if action is Action.START and not t.may_mutate:
+            continue
         if f"svc.{action.value}" in tools:
             await t.client.call(action, {"dry_run": True} if action is Action.INSTALL else {})
     return "health fails, start/install/doctor work"

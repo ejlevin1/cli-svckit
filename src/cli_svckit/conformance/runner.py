@@ -163,19 +163,33 @@ async def _run(argv: Sequence[str], timeout: float) -> tuple[int, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL
     )
-    out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except BaseException:
+        proc.kill()
+        await proc.wait()
+        raise
     return proc.returncode or 0, out.decode("utf-8", "replace")
 
 
 async def acheck_command(argv: Sequence[str], *, options: Options | None = None) -> Report:
-    """Check the real command ``argv`` (``<tool> svc mcp`` or ``<tool>``): ``mcp info``, stdio, HTTP when offered."""
+    """Check the real command ``argv`` (``<tool> svc mcp`` or ``<tool>``): ``mcp info``, stdio, HTTP when offered.
+
+    By default only non-mutating calls are made against the real tool (doctor, ``install`` with ``dry_run``). Checks
+    that need ``svc.start``/``svc.stop``/``svc.restart`` are skipped unless ``Options.allow_actions`` is set: with it
+    a live service is stopped mid-run and a down one is started, so use it on a throwaway instance only.
+    """
     from cli_svckit._mcp.client import DEFAULT_CONNECTORS, Connectors
     from cli_svckit.consumer import SvcClient
 
     opts = options or Options(timeout_s=30)
     prefix = tool_prefix(argv)
     results: list[CheckResult] = []
-    code, out = await _run([*prefix, "mcp", "info", "--json"], 60)
+    try:
+        code, out = await _run([*prefix, "mcp", "info", "--json"], 60)
+    except (OSError, TimeoutError) as exc:
+        results.append(CheckResult("mcp-info.schema", False, f"`mcp info` did not run: {type(exc).__name__}: {exc}"))
+        return Report(tuple(results), " ".join(prefix))
     try:
         doc = json.loads(out)
         info = McpInfo.from_json(doc)
