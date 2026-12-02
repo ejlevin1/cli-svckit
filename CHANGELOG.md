@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic versioning.
 
+## [0.2.0]
+
+### Added
+- Profile `svc/1`: cli-svckit as an MCP server profile, with a plain, fully typed Python API (`api`, `consumer`,
+  `fanout`, `live`, `subjects`, `conformance`); the MCP protocol stays private in `cli_svckit._mcp`.
+- MCP server, the `svc mcp` command and `mcp info --json`, plus an HTTP host.
+- Events runtime and live frames, subjects and resources, and operation handles.
+- Consumer client, relay and router.
+- Conformance kit, examples and documentation for the profile.
+
+### Changed
+- Core dependencies are now `mcp>=2.3,<3` and `typer>=0.12`; the `typer` extra is kept as an alias.
+- Contract 1.0 (`svc <method> --json`) is unchanged.
+
+### Rollback
+- To go back, pin `cli-svckit<0.2`; 0.1.x has no dependencies and ignores the new profile.
+
 ## [0.1.1]
 
 ### Added
