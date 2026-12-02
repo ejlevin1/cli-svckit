@@ -32,6 +32,7 @@ from cli_svckit.conformance._core import (
     Target,
     expect,
 )
+from cli_svckit.subjects.match import validate_subject
 
 HEALTH_MIME = "application/health+json"
 RESERVED = {PROFILE_EXT, EVENTS_EXT}
@@ -194,6 +195,42 @@ async def subjects_patterns(t: Target) -> str:
     subject = await t.sample_subject()
     expect(any(SubjectPattern(g).matches(subject) for g in globs), f"sample subject {subject!r} matches no pattern")
     return f"{len(globs)} patterns"
+
+
+def _encoded_variants(globs: list[str]) -> list[str]:
+    glob = next((g for g in globs if "*" in g), None)
+    if glob is None:
+        raise Skip("no wildcard subject pattern")
+    pattern = SubjectPattern(glob)
+    out: list[str] = []
+    for fill in ("a:b/c", "a%2Fb"):
+        cand = glob.replace("*", fill, 1).replace("*", "x").replace("?", "x")
+        try:
+            validate_subject(cand)
+        except ValueError:
+            continue
+        if pattern.matches(cand):
+            out.append(cand)
+    return out
+
+
+async def subjects_encoded(t: Target) -> str:
+    """Subjects with ``/``, ``:`` and a literal ``%2F`` round-trip through the typed client and the raw reads."""
+    exts = (await t.extensions())[PROFILE_EXT]
+    variants = _encoded_variants([str(s["glob"]) for s in exts["subjects"]])
+    for s in variants:
+        raw = await t.index(s)
+        expect(raw.subject == s, f"index of {s!r} came back as {raw.subject!r}: the server decodes twice")
+        typed = await t.client.index(s)
+        expect(typed.subject == s, f"typed index of {s!r} came back as {typed.subject!r}")
+        expect(
+            [r.name for r in typed.resources] == [r.name for r in raw.resources]
+            and [x.id for x in typed.sources] == [x.id for x in raw.sources],
+            f"typed and raw index of {s!r} differ",
+        )
+        for res in typed.resources:
+            await t.client.read(s, res.name)
+    return f"{len(variants)} subjects round-trip"
 
 
 async def subjects_unknown_fast(t: Target) -> str:
@@ -364,6 +401,7 @@ PROVIDER_CHECKS: CheckList = [
     ("resources.templates", resources_templates),
     ("resources.index-read", resources_index_read),
     ("subjects.patterns", subjects_patterns),
+    ("subjects.encoded", subjects_encoded),
     ("subjects.unknown-fast", subjects_unknown_fast),
     ("subjects.no-provider-reads", subjects_no_reads),
     ("ops.progress", ops_progress),

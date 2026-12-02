@@ -65,7 +65,7 @@ def build_reference(*, state_dir: Path | None = None, up: bool | None = None) ->
         version="1.0.0",
         title="Example Tool",
         state_dir=state_dir,
-        subjects=[SubjectPattern(SUBJECT_GLOB)],
+        subjects=[SubjectPattern(SUBJECT_GLOB, {"kind": "repo"})],
         state=state,
     )
     source = service.source(SOURCE, title="Build", frames=["status", "log", "event"])
