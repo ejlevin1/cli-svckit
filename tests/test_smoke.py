@@ -1,5 +1,6 @@
 import ast
 import pathlib
+import re
 import sys
 import tomllib
 
@@ -14,9 +15,11 @@ def test_version_matches_pyproject():
     print(f"VERSION: {cli_svckit.__version__}")
 
 
-def test_core_has_no_runtime_dependencies():
+def test_core_runtime_dependencies_are_only_mcp_and_typer():
+    """Owner decision (1 Dec 2026): mcp and typer are the only core dependencies."""
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert meta["project"]["dependencies"] == []
+    names = sorted(re.split(r"[<>=!~ \[;]", dep, maxsplit=1)[0] for dep in meta["project"]["dependencies"])
+    assert names == ["mcp", "typer"]
 
 
 def test_core_imports_stdlib_only():
