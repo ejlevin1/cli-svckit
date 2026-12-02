@@ -13,6 +13,8 @@ Design notes (SEP-3415 simplest reading):
 * ``events/stream`` is one long request per subscription; occurrences, ``active``, ``heartbeat``, ``error`` and
   ``terminated`` are notifications tagged with ``_meta["io.modelcontextprotocol/subscriptionId"]``.
   The SDK runner has no concurrent-request cap, so the stream is exempt by construction.
+* Failures surface as a JSON-RPC error on the long ``events/stream`` request; the server never emits the
+  ``error`` notification (the client still understands it). ``on_last`` receives ``args={}``.
 * ``events/poll`` never counts as a subscriber (no first/last hooks) and never blocks.
 * First/last hooks fire once on the 0->1 / 1->0 subscriber transition of a (type, key).
 """
@@ -129,9 +131,12 @@ class EventsRuntime:
             name, input_schema or {}, payload_schema or {}, on_first, on_last, key_for or canonical_key
         )
 
-    def publish(self, name: str, data: Any, *, key: str = "") -> Occurrence:
-        if name not in self._types:
+    def publish(self, name: str, data: Any, *, key: str | None = None) -> Occurrence:
+        typ = self._types.get(name)
+        if typ is None:
             raise EventsError(f"unknown event type: {name}")
+        if key is None:
+            key = typ.key_for({})  # same key a stream opened with no arguments computes
         ring = self._ring(name, key)
         seq = ring.next_seq
         ring.next_seq += 1
@@ -290,7 +295,7 @@ class EventsRuntime:
         try:
             epoch, _, raw = cursor.rpartition(".")
             seq = int(raw)
-            valid = epoch == self._epoch and 0 <= seq < ring.next_seq
+            valid = epoch == self._epoch and -1 <= seq < ring.next_seq
         except ValueError:
             valid = False
         if not valid:

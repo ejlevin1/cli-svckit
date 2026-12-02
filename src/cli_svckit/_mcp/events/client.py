@@ -53,6 +53,9 @@ class EventStream:
     def __aiter__(self) -> AsyncIterator[Occurrence]:
         return self._run()
 
+    def _on_cursor(self, cursor: str) -> None:
+        self.cursor = cursor
+
     def _delay(self, attempt: int) -> float:
         # Full jitter in [0.5, 1.0] of the exponential step.
         return float(min(self._max, self._base * 2**attempt) * (0.5 + 0.5 * self._rng()))
@@ -61,7 +64,9 @@ class EventStream:
         attempt = 0
         while True:
             try:
-                async for occ in self._client.stream(self.name, self.args, cursor=self.cursor):
+                async for occ in self._client.stream(
+                    self.name, self.args, cursor=self.cursor, on_cursor=self._on_cursor
+                ):
                     attempt = 0
                     if occ.event_id == self._last_id:
                         continue  # defensive: server replayed the last delivered occurrence
@@ -156,7 +161,12 @@ class McpEventsClient:
         )
 
     async def stream(
-        self, name: str, args: dict[str, Any] | None = None, *, cursor: str | None = None
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        cursor: str | None = None,
+        on_cursor: Callable[[str], None] | None = None,
     ) -> AsyncIterator[Occurrence]:
         sub_id = uuid.uuid4().hex
         sub = self._ext.subs[sub_id] = _Sub()
@@ -180,6 +190,8 @@ class McpEventsClient:
                     request.result()
                     return
                 kind, body = getter.result()
+                if kind in ("active", "heartbeat") and on_cursor is not None and "cursor" in body:
+                    on_cursor(str(body["cursor"]))
                 if kind == "active":
                     truncated = bool(body.get("truncated"))
                 elif kind == "event":
@@ -188,7 +200,6 @@ class McpEventsClient:
                 elif kind == "error":
                     raise Disconnected(str(body.get("message", "stream error")))
                 elif kind == "terminated":
-                    request.cancel() if not request.done() else None
                     return
         finally:
             self._ext.subs.pop(sub_id, None)

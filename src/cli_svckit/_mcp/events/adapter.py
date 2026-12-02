@@ -92,7 +92,9 @@ class EventsBackend(Protocol):
         key_for: Callable[[dict[str, Any]], str] | None = None,
     ) -> None: ...
 
-    def publish(self, name: str, data: Any, *, key: str = "") -> Occurrence: ...
+    def publish(self, name: str, data: Any, *, key: str | None = None) -> Occurrence:
+        """Publish to the ring of ``key``; ``None`` means the key of a stream opened with no arguments."""
+        ...
 
     async def close_type(self, name: str, *, reason: str = "closed") -> None: ...
 
@@ -102,8 +104,15 @@ class EventsClient(Protocol):
     """Client side: consume event occurrences."""
 
     def stream(
-        self, name: str, args: dict[str, Any] | None = None, *, cursor: str | None = None
-    ) -> AsyncIterator[Occurrence]: ...
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        cursor: str | None = None,
+        on_cursor: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[Occurrence]:
+        """Stream occurrences; ``on_cursor`` receives the resume cursor of ``active``/``heartbeat`` frames."""
+        ...
 
     async def poll(
         self, name: str, args: dict[str, Any] | None = None, *, cursor: str | None = None, limit: int = 100

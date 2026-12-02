@@ -204,3 +204,14 @@ async def test_input_schema_is_enforced(runtime: EventsRuntime) -> None:
     with pytest.raises(EventsError):
         runtime.poll("t.a", {}, cursor=None)
     runtime.poll("t.a", {"source": "s"}, cursor=None)
+
+
+async def test_publish_default_key_reaches_argless_stream(runtime: EventsRuntime) -> None:
+    runtime.register_type("t.a")
+    sink = Sink()
+    task = start(runtime, sink)
+    await settle()
+    runtime.publish("t.a", "x")
+    await settle()
+    assert [e["data"] for e in sink.events()] == ["x"]
+    task.cancel()

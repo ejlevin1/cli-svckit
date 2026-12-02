@@ -137,6 +137,44 @@ async def test_ends_when_server_terminates() -> None:
     assert seen == [0, 1] and stream.terminated
 
 
+async def test_cursorless_stream_does_not_skip_events_published_during_gap() -> None:
+    rt = EventsRuntime(epoch="t1")
+    rt.register_type("t.a")
+    published: list[int] = []
+
+    class PublishOnSleep(Sleeps):
+        async def __call__(self, delay: float) -> None:
+            await super().__call__(delay)
+            for i in range(len(published), len(published) + 3):
+                rt.publish("t.a", i)  # default key, during the disconnect
+                published.append(i)
+
+    sleeps = PublishOnSleep()
+    # first connection drops right after `active`, before any event arrives
+    stream = EventStream(RuntimeClient(rt, [0]), "t.a", sleep=sleeps, rng=lambda: 0.5)
+    got = await collect(stream, 3)
+    assert [o.data for o in got] == [0, 1, 2] and stream.reconnects == 1
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(k=st.integers(1, 5))
+async def test_cursorless_resume_property(k: int) -> None:
+    drops = [0] * k
+    rt = EventsRuntime(epoch="t1")
+    rt.register_type("t.a")
+    n = 0
+
+    class PublishOnSleep(Sleeps):
+        async def __call__(self, delay: float) -> None:
+            nonlocal n
+            rt.publish("t.a", n)
+            n += 1
+
+    stream = EventStream(RuntimeClient(rt, drops), "t.a", sleep=PublishOnSleep(), rng=lambda: 0.5)
+    got = await collect(stream, len(drops))
+    assert [o.data for o in got] == list(range(len(drops)))
+
+
 # -- adapter swap: a foreign backend/client satisfying only the Protocols ------------------------------------------
 class FakeBackend:
     def __init__(self) -> None:
@@ -147,7 +185,7 @@ class FakeBackend:
                       on_last: Any = None, key_for: Any = None) -> None:  # fmt: skip
         self.types[name] = {"in": input_schema, "on_first": on_first}
 
-    def publish(self, name: str, data: Any, *, key: str = "") -> Occurrence:
+    def publish(self, name: str, data: Any, *, key: str | None = None) -> Occurrence:
         self.published.append((name, data, key))
         return Occurrence(f"e{len(self.published)}", name, "2026-01-01T00:00:00Z", data, f"c{len(self.published)}")
 
@@ -167,7 +205,9 @@ class ScriptedClient:
     async def poll(self, name: str, args: Any = None, *, cursor: str | None = None, limit: int = 100) -> PollResult:
         return PollResult([], "c0")
 
-    async def stream(self, name: str, args: Any = None, *, cursor: str | None = None) -> AsyncIterator[Occurrence]:
+    async def stream(
+        self, name: str, args: Any = None, *, cursor: str | None = None, on_cursor: Any = None
+    ) -> AsyncIterator[Occurrence]:
         self.calls.append(cursor)
         start = 0 if cursor is None else int(cursor[1:])
         for i in range(start + 1, start + 3):

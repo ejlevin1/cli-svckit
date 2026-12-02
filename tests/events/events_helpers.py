@@ -85,7 +85,12 @@ class RuntimeClient:
         return self.runtime.poll(name, args, cursor=cursor, limit=limit)
 
     async def stream(
-        self, name: str, args: dict[str, Any] | None = None, *, cursor: str | None = None
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        cursor: str | None = None,
+        on_cursor: Any = None,
     ) -> AsyncIterator[Occurrence]:
         self.connects.append(cursor)
         budget = self.drops.pop(0) if self.drops else None
@@ -95,10 +100,10 @@ class RuntimeClient:
             queue.put_nowait((method.rsplit("/", 1)[1], params))
 
         task = asyncio.ensure_future(self.runtime.stream(name, args, cursor=cursor, notify=notify))
-        delivered, truncated = 0, False
+        delivered, truncated, active = 0, False, False
         try:
             while True:
-                if budget is not None and delivered >= budget:
+                if budget is not None and active and delivered >= budget:
                     raise Disconnected("scripted drop")
                 getter = asyncio.ensure_future(queue.get())
                 await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
@@ -107,7 +112,10 @@ class RuntimeClient:
                     task.result()
                     return
                 kind, body = getter.result()
+                if kind in ("active", "heartbeat") and on_cursor is not None and "cursor" in body:
+                    on_cursor(str(body["cursor"]))
                 if kind == "active":
+                    active = True
                     truncated = bool(body.get("truncated"))
                 elif kind == "event":
                     yield Occurrence.from_wire(body, truncated=truncated or bool(body.get("truncated")))
