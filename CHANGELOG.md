@@ -9,10 +9,21 @@ All notable changes to this project are documented here. The format follows
 - `Service.notify_updated(subject, name=None)`: thread-safe, non-blocking "resource updated" call for a subject
   resource (or its index); a no-op while no server runs. `SvcClient.watch_resource(subject, name=None)` yields the
   resource now and after each update.
+- `Service(stdio=[...])` advertises a custom (for example absolute) stdio argv in `mcp info`; the conformance
+  `mcp-info.shape` check accepts any argv ending in `svc mcp`.
+- Conformance check `subjects.encoded`: subjects with `/`, `:` and a literal `%2F` round-trip; it catches a server
+  that decodes twice.
 
 ### Fixed
 - A registered `subject_index` handler now scopes the `sources` of the index resource and of the
   `svckit.subject.sources` event; unknown source ids are dropped. Without a handler all sources are listed.
+- `SvcClient.index` / `SvcClient.read` percent-encode the subject (and name) in the resource URI, so subjects with
+  `/` and `:` resolve (ejlevin1/cli-svckit#5).
+- A provider serves every subject its glob matches; pattern attributes are routing filters only.
+  `match_subject(uri, patterns)` without `attrs` is glob-only; with `attrs` it is unchanged.
+
+### Rollback
+- Pin `cli-svckit==0.2.0`; nothing persisted changes.
 
 ## [0.2.0] - 2026-12-01
 

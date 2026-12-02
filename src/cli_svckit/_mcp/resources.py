@@ -31,6 +31,7 @@ def _served(service: Service, subject: str) -> bool:
         validate_subject(subject)
     except ValueError:
         return False
+    # no attrs: glob-only; pattern attrs are consumer-routing filters (see fanout/router.py)
     return match_subject(subject, service.subjects)
 
 

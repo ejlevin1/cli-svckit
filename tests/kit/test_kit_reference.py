@@ -22,6 +22,7 @@ EXPECTED_IDS = {
     "resources.templates",
     "resources.index-read",
     "subjects.patterns",
+    "subjects.encoded",
     "subjects.unknown-fast",
     "subjects.no-provider-reads",
     "ops.progress",
