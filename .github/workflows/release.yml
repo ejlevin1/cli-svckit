@@ -1,0 +1,65 @@
+name: release
+
+# Publishes to PyPI with Trusted Publishing (OIDC): no API tokens are stored.
+# Trigger: push a tag vX.Y.Z; the version is read from the tag (hatch-vcs). Run manually to re-publish an existing tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish (vX.Y.Z)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv build
+      - name: Check built version
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -eu
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([abrc0-9.]*)?$'; then
+            echo "tag '$TAG' is not of the form vX.Y.Z"; exit 1
+          fi
+          ver="${TAG#v}"
+          sdist=0; wheel=0
+          for f in dist/*; do
+            name="$(basename "$f")"
+            case "$name" in
+              "cli_svckit-${ver}.tar.gz") sdist=$((sdist + 1)) ;;
+              "cli_svckit-${ver}-"*.whl) wheel=$((wheel + 1)) ;;
+              *) echo "unexpected file '$name': built version does not match tag $TAG (dev or dirty version?)"; exit 1 ;;
+            esac
+          done
+          if [ "$sdist" -ne 1 ] || [ "$wheel" -ne 1 ]; then
+            echo "expected exactly one sdist and one wheel for $ver, found $sdist sdist and $wheel wheel"; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

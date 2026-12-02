@@ -1,4 +1,5 @@
 import ast
+import importlib.metadata
 import pathlib
 import re
 import sys
@@ -9,9 +10,12 @@ import cli_svckit
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def test_version_matches_pyproject():
-    meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert cli_svckit.__version__ == meta["project"]["version"]
+def test_version_from_metadata():
+    assert cli_svckit.__version__ == importlib.metadata.version("cli-svckit")
+    assert re.fullmatch(
+        r"(\d+!)?\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?(\+[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?",
+        cli_svckit.__version__,
+    )
     print(f"VERSION: {cli_svckit.__version__}")
 
 

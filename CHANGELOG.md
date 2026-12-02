@@ -12,13 +12,25 @@ All notable changes to this project are documented here. The format follows
 - Events runtime and live frames, subjects and resources, and operation handles.
 - Consumer client, relay and router.
 - Conformance kit, examples and documentation for the profile.
+- Package versions come from git tags (hatch-vcs).
+- Conventional Commits checks: a commit-msg hook and a pull-request workflow. Git hooks now run through lefthook
+  and `.githooks/` is removed.
+- commitizen configuration to compute the next version and the changelog.
+- Release workflow that publishes `vX.Y.Z` tags to PyPI with Trusted Publishing.
 
 ### Changed
 - Core dependencies are now `mcp>=2.3,<3` and `typer>=0.12`; the `typer` extra is kept as an alias.
 - Contract 1.0 (`svc <method> --json`) is unchanged.
+- `__version__` is read from the installed package metadata.
 
 ### Rollback
 - To go back, pin `cli-svckit<0.2`; 0.1.x has no dependencies and ignores the new profile.
+
+## [0.1.2] - 2026-12-01
+
+### Added
+
+- Release workflow: tags `vX.Y.Z` publish to PyPI with Trusted Publishing (OIDC, no stored tokens); the tag must match the package version.
 
 ## [0.1.1]
 

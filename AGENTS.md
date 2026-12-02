@@ -9,7 +9,7 @@ This repository is **public**. Treat every byte you commit as published.
    addresses other than `@example.com` / GitHub noreply. Use `~`, `<home>`, `example.com`,
    `alice` / `bob` and `203.0.113.x` (TEST-NET) in examples.
 3. Never paste captured command output from a real machine into the repo; write synthetic examples.
-4. Run `scripts/check-public.sh --staged` before every commit (the pre-commit hook does this once
+4. Run `scripts/check-public.sh --staged` before every commit (the lefthook pre-commit hook does this once
    `scripts/install-hooks.sh` has been run). Never commit with `--no-verify`.
 5. Core dependencies are `mcp>=2.3,<3` and `typer` only; `rich` is optional and imported lazily; the lease
    layer (`coord/`, `rcfile.py`) stays dependency-free. Any other dependency needs a stated reason.
@@ -22,6 +22,8 @@ This repository is **public**. Treat every byte you commit as published.
    real product, path or host.
 7. Tests must not touch the real service manager, real shell rc files or real lease directories: use
    temp dirs and fakes.
+8. Commit messages follow Conventional Commits 1.0 (checked by `scripts/check_commit_msg.py`; never bypass
+   hooks). The version is never edited by hand: it comes from the git `vX.Y.Z` tag (hatch-vcs).
 
 ## Commands
 - Tests: `uv run pytest -q`

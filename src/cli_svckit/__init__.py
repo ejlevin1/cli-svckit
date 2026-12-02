@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cli_svckit import _version
 from cli_svckit.api import (
     DEFAULT_HINTS,
     JSON,
@@ -72,7 +73,7 @@ from cli_svckit.coord.watch import LeaseWatcher
 from cli_svckit.doctor import run_checks
 from cli_svckit.health import HealthResult
 
-__version__ = "0.2.0"
+__version__ = _version.resolve()
 
 __all__ = [
     "Action",

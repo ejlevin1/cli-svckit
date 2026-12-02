@@ -1,6 +1,6 @@
 [project]
 name = "cli-svckit"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Toolkit for CLIs that ship local services: lifecycle, CLI install, a JSON contract and restart/update coordination."
 readme = "README.md"
 license = "MIT"
@@ -42,11 +42,29 @@ dev = [
   "hypothesis-jsonschema>=0.23",
   "pytest-asyncio>=0.24",
   "mypy>=1.13",
+  "commitizen>=4",
 ]
 
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.26", "hatch-vcs>=0.4"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+# Only v* tags count; the first group is the version.
+tag-pattern = "^v(?P<version>.+)$"
+
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v*"]
+fallback_version = "0.0.0+unknown"
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+version_provider = "scm"
+tag_format = "v$version"
+update_changelog_on_bump = true
+changelog_incremental = true
+major_version_zero = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cli_svckit"]
