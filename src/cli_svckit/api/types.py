@@ -222,6 +222,108 @@ DEFAULT_HINTS: Mapping[Action, ActionHints] = MappingProxyType(
 """Hints per action when the service does not pass its own (the profile's tools table)."""
 
 
+# --- domain tools ---------------------------------------------------------------------------------------------------
+
+Audience: TypeAlias = Literal["reader", "operator"]
+"""Who may see and call a domain tool: ``reader`` (any token) or ``operator`` (the operator token only)."""
+Scope: TypeAlias = Literal["reader", "operator"]
+"""What the caller of a request may do: ``reader`` sees reader tools only, ``operator`` sees every tool."""
+AUDIENCES: tuple[Audience, ...] = ("reader", "operator")
+"""Every audience, least privileged first."""
+LONG_MODES: tuple[LongMode, ...] = ("sync", "progress", "handle")
+"""Every long mode."""
+
+META_LONG = "io.github.ejlevin1.svckit/long"
+"""Tool ``_meta`` key holding the long mode."""
+META_AUDIENCE = "io.github.ejlevin1.svckit/audience"
+"""Tool ``_meta`` key holding the audience of a domain tool."""
+
+
+@dataclass(frozen=True)
+class PeerCreds:
+    """Credentials of the process on the other end of a local socket (when the transport can tell)."""
+
+    uid: int
+    pid: int | None = None
+    gid: int | None = None
+
+
+def _opt_bool(d: Mapping[str, Any], key: str, what: str, default: bool) -> bool:
+    value = d.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{what}.{key}: must be a boolean")
+    return value
+
+
+@dataclass(frozen=True)
+class ToolInfo:
+    """Description of one domain tool, as listed to clients (one ``tools/list`` entry)."""
+
+    name: str
+    title: str = ""
+    description: str = ""
+    input_schema: Mapping[str, JSON] = field(default_factory=lambda: {"type": "object"})
+    hints: ActionHints = ActionHints(read_only=False, destructive=True, idempotent=False, long="sync")
+    audience: Audience = "operator"
+
+    def to_json(self) -> dict[str, JSON]:
+        """Return the ``tools/list`` entry: ``name``, ``title``, ``description``, ``inputSchema``, ``annotations``
+        (the ``*Hint`` keys) and ``_meta`` (long mode and audience)."""
+        return {
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": json.loads(json.dumps(self.input_schema)),
+            "annotations": {
+                "readOnlyHint": self.hints.read_only,
+                "destructiveHint": self.hints.destructive,
+                "idempotentHint": self.hints.idempotent,
+                "openWorldHint": False,
+            },
+            "_meta": {META_LONG: self.hints.long, META_AUDIENCE: self.audience},
+        }
+
+    @classmethod
+    def from_json(cls, doc: Any) -> ToolInfo:
+        """Read one ``tools/list`` entry. Missing hints take the protocol defaults (not read-only, destructive, not
+        idempotent); a missing long mode is ``sync`` and a missing audience ``operator``."""
+        d = _obj(doc, "tool")
+        name = _str(d, "name", "tool")
+        if not name:
+            raise ValueError("tool.name: must be a non-empty string")
+        title = _opt_str(d, "title", "tool") or ""
+        description = _opt_str(d, "description", "tool") or ""
+        schema = _obj(d.get("inputSchema", {"type": "object"}), "tool.inputSchema")
+        ann = d.get("annotations")
+        ann = {} if ann is None else _obj(ann, "tool.annotations")
+        meta = d.get("_meta")
+        meta = {} if meta is None else _obj(meta, "tool._meta")
+        long = meta.get(META_LONG)
+        long = "sync" if long is None else long
+        if long not in LONG_MODES:
+            raise ValueError(f"tool._meta.{META_LONG}: {long!r} is not one of {', '.join(LONG_MODES)}")
+        audience = meta.get(META_AUDIENCE)
+        audience = "operator" if audience is None else audience
+        if audience not in AUDIENCES:
+            raise ValueError(f"tool._meta.{META_AUDIENCE}: {audience!r} is not one of {', '.join(AUDIENCES)}")
+        hints = ActionHints(
+            read_only=_opt_bool(ann, "readOnlyHint", "tool.annotations", False),
+            destructive=_opt_bool(ann, "destructiveHint", "tool.annotations", True),
+            idempotent=_opt_bool(ann, "idempotentHint", "tool.annotations", False),
+            long=long,
+        )
+        return cls(
+            name=name,
+            title=title,
+            description=description,
+            input_schema=json.loads(json.dumps(schema)),
+            hints=hints,
+            audience=audience,
+        )
+
+
 @dataclass(frozen=True)
 class ActionResult:
     """Outcome of an action: ``ok``, structured ``data`` and a human ``message``."""
@@ -301,12 +403,26 @@ def op_uri(op_id: str) -> str:
     return f"{OP_URI_PREFIX}{op_id}"
 
 
+TOOL_ACTION = "tool"
+"""Value of ``action`` in the ``op.v1`` document of an operation started by a domain tool."""
+
+
 @dataclass(frozen=True)
 class OpHandle:
-    """Reference to a running operation started by ``action``."""
+    """Reference to a running operation started by a lifecycle ``action`` or by the domain tool ``tool``.
+
+    Exactly one of ``action`` and ``tool`` is set.
+    """
 
     id: str
-    action: Action
+    action: Action | None
+    tool: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.action is None) == (self.tool is None):
+            raise ValueError("an operation handle needs exactly one of action or tool")
+        if self.tool is not None and (not isinstance(self.tool, str) or not self.tool):
+            raise ValueError("handle.tool must be a non-empty string")
 
     @property
     def uri(self) -> str:
@@ -318,11 +434,23 @@ class OpHandle:
         return {"op": {"id": self.id, "uri": self.uri}}
 
     @classmethod
-    def from_json(cls, doc: Any, action: Action | str) -> OpHandle:
-        """Read ``{"op": {"id", ...}}``; the action is known from the call that returned it."""
+    def from_json(cls, doc: Any, action: Action | str | None = None, *, tool: str | None = None) -> OpHandle:
+        """Read ``{"op": {"id", ...}}``; the action (or tool) is known from the call that returned it.
+
+        ``action="tool"`` (the ``op.v1`` value of a domain operation) needs ``tool``.
+        """
         d = _obj(doc, "handle")
         op = _obj(d.get("op"), "handle.op")
-        return cls(id=_str(op, "id", "handle.op"), action=_enum(Action, action, "handle.action"))
+        op_id = _str(op, "id", "handle.op")
+        if action == TOOL_ACTION:
+            action = None
+        if action is None:
+            if tool is None:
+                raise ValueError("handle: needs an action or a tool")
+            return cls(id=op_id, action=None, tool=tool)
+        if tool is not None:
+            raise ValueError("handle: has both an action and a tool")
+        return cls(id=op_id, action=_enum(Action, action, "handle.action"))
 
 
 @dataclass(frozen=True)
@@ -338,15 +466,22 @@ class OpStatus:
 
     def to_json(self) -> dict[str, JSON]:
         """Return the ``op.v1`` document."""
-        return {
-            "op": {"id": self.handle.id, "uri": self.handle.uri},
-            "action": self.handle.action.value,
-            "state": self.state.value,
-            "progress": self.progress,
-            "message": self.message,
-            "result": None if self.result is None else self.result.to_json(),
-            "error": None if self.error is None else dict(self.error),
-        }
+        doc: dict[str, JSON] = {"op": {"id": self.handle.id, "uri": self.handle.uri}}
+        if self.handle.action is not None:
+            doc["action"] = self.handle.action.value
+        else:
+            doc["action"] = TOOL_ACTION
+            doc["tool"] = self.handle.tool
+        doc.update(
+            {
+                "state": self.state.value,
+                "progress": self.progress,
+                "message": self.message,
+                "result": None if self.result is None else self.result.to_json(),
+                "error": None if self.error is None else dict(self.error),
+            }
+        )
+        return doc
 
     @classmethod
     def from_json(cls, doc: Any) -> OpStatus:
@@ -356,8 +491,14 @@ class OpStatus:
         error = d.get("error")
         if error is not None and not isinstance(error, Mapping):
             raise ValueError("op status.error: must be an object or null")
+        action = _str(d, "action", "op status")
+        tool = None
+        if action == TOOL_ACTION:
+            tool = _str(d, "tool", "op status")
+            if not tool:
+                raise ValueError("op status.tool: must be a non-empty string")
         return cls(
-            handle=OpHandle.from_json(d, _str(d, "action", "op status")),
+            handle=OpHandle.from_json(d, action, tool=tool),
             state=_enum(OpState, d.get("state"), "op status.state"),
             progress=_opt_num(d, "progress", "op status"),
             message=_str(d, "message", "op status", ""),

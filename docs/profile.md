@@ -44,6 +44,46 @@ Trace context travels in `_meta.traceparent`, `_meta.tracestate` and `_meta.bagg
 - Subject templates and live sources ([subjects.md](subjects.md), [resources.md](resources.md), [live.md](live.md)).
 - Subscriptions with `subscriptions/listen` and `notifications/resources/updated`; there is no `ping`.
 
+## Domain tools and scopes
+
+Since 0.3 a provider may register typed *domain tools* next to the lifecycle `svc.*` tools. They exist only when the
+provider registers them; a 0.2 provider, client or kit sees no change.
+
+- **Naming.** A domain tool is `<tool>.<segment>[.<segment>...]`, where `<tool>` is the profile's `tool` and every
+  segment matches `[a-z][a-z0-9_-]*` (whole name at most 128 characters). The first segment `svc` is reserved for the
+  lifecycle tools, so a service whose `tool` is `svc` cannot have domain tools.
+- **Tool entries** carry the usual annotations plus `_meta` keys `io.github.ejlevin1.svckit/long`
+  (`sync`, `progress` or `handle`) and `io.github.ejlevin1.svckit/audience` (`reader` or `operator`). A `reader` tool
+  is `readOnlyHint: true` and `destructiveHint: false`.
+- **Scopes.** The HTTP endpoint tells two bearer tokens apart. The reader token is `mcp.token` (unchanged, advertised
+  by `mcp info`). The operator token is `mcp.operator.token` in the same state directory (0600, random), created only
+  when the service has at least one operator tool; it is advertised nowhere, a consumer opts in by passing its path.
+  Under `reader`, operator tools are absent from `tools/list` and calling one answers exactly like calling an unknown
+  tool. The `svc.*` tools are the same under both scopes.
+- **The stdio shim** (`svc mcp`) never serves domain tools and carries no `tools` settings key.
+- **Ops.** A `handle` tool returns an op handle; its op document (`svc://ops/{id}`, schema `op.v1`) has
+  `"action": "tool"` and `"tool": "<name>"`. Lifecycle op documents have no `tool` key.
+- **Settings.** The optional `tools` key of the profile settings (`namespace`, `audiences`) is present exactly when
+  the provider has domain tools:
+
+```json schema=profile.v1
+{
+  "revision": "1",
+  "profile": "svc/1",
+  "mcp": "2026-07-28",
+  "tool": "example-tool",
+  "service_state": {"up": true, "pid": 4242},
+  "subjects": [],
+  "health_schema": "health.v1",
+  "live": {},
+  "tools": {"namespace": "example-tool.", "audiences": ["reader", "operator"]}
+}
+```
+
+`revision` stays `"1"` on purpose: `profile.v1.json` pins it, 0.2 clients and kits validate against it, and the
+revision changes only for incompatible settings. Adding an optional key is compatible; a client that does not know
+`tools` ignores it, and the key is the marker that tells 0.3 clients domain tools may exist.
+
 ## Era compatibility
 
 | client | what works |

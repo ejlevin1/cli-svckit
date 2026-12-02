@@ -1,6 +1,7 @@
-"""Consumer side: the :class:`ServiceClient` protocol every client implementation follows.
+"""Consumer side: the :class:`ServiceClient` protocol every client implementation follows (and :class:`ToolClient`,
+the domain tools).
 
-:class:`cli_svckit.consumer.SvcClient` implements it; tests may use any fake that does. Errors: an action that
+:class:`cli_svckit.consumer.SvcClient` implements both; tests may use any fake that does. Errors: an action that
 fails raises :class:`~cli_svckit.api.types.ActionError`; transport and lookup problems raise :class:`ClientError`
 subclasses.
 """
@@ -22,6 +23,7 @@ from cli_svckit.api.types import (
     OpStatus,
     ResumeToken,
     SubjectIndex,
+    ToolInfo,
 )
 
 ProgressCallback = Callable[[float, "float | None", str], "Awaitable[None] | None"]
@@ -88,4 +90,27 @@ class ServiceClient(Protocol):
 
     async def aclose(self) -> None:
         """Release the connection."""
+        ...
+
+
+@runtime_checkable
+class ToolClient(Protocol):
+    """Domain tools of one service (``<tool>.<name>``), next to the lifecycle actions of :class:`ServiceClient`.
+
+    Which tools a client sees depends on its scope: a ``reader`` connection neither lists nor reaches operator tools.
+    """
+
+    async def list_tools(self) -> tuple[ToolInfo, ...]:
+        """Return the domain tools visible to this client (lifecycle ``svc.*`` tools are not included)."""
+        ...
+
+    async def call_tool(
+        self,
+        name: str,
+        args: Mapping[str, JSON] | None = None,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> ActionResult | OpHandle:
+        """Run domain tool ``name``; long tools may return an :class:`OpHandle`. Raises ActionError when it fails and
+        NotFound for an unknown (or hidden) tool."""
         ...

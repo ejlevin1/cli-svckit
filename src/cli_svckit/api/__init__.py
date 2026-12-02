@@ -6,7 +6,7 @@ No transport detail appears here; the protocol implementation is private and loa
 from __future__ import annotations
 
 from cli_svckit.api.cli import make_cli
-from cli_svckit.api.client import ClientError, NotFound, ProgressCallback, ServiceClient, Unavailable
+from cli_svckit.api.client import ClientError, NotFound, ProgressCallback, ServiceClient, ToolClient, Unavailable
 from cli_svckit.api.service import (
     ActionContext,
     ActionRegistration,
@@ -14,6 +14,8 @@ from cli_svckit.api.service import (
     OpStore,
     Service,
     Source,
+    ToolContext,
+    ToolRegistration,
     serve_http,
 )
 from cli_svckit.api.types import (
@@ -35,12 +37,14 @@ from cli_svckit.api.types import (
     OpHandle,
     OpState,
     OpStatus,
+    PeerCreds,
     ResourceSpec,
     ResumeToken,
     ServiceState,
     SourceInfo,
     SubjectIndex,
     SubjectPattern,
+    ToolInfo,
 )
 
 __all__ = [
@@ -68,6 +72,7 @@ __all__ = [
     "OpState",
     "OpStatus",
     "OpStore",
+    "PeerCreds",
     "ProgressCallback",
     "ResourceSpec",
     "ResumeToken",
@@ -78,6 +83,10 @@ __all__ = [
     "SourceInfo",
     "SubjectIndex",
     "SubjectPattern",
+    "ToolClient",
+    "ToolContext",
+    "ToolInfo",
+    "ToolRegistration",
     "Unavailable",
     "make_cli",
     "serve_http",

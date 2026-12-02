@@ -15,10 +15,11 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from cli_svckit.api.service import ActionContext, Service
+from cli_svckit.api.service import ActionContext, Service, ToolContext
 from cli_svckit.api.types import (
     JSON,
     Action,
+    ActionHints,
     ActionResult,
     Check,
     Content,
@@ -120,7 +121,37 @@ def build_reference(*, state_dir: Path | None = None, up: bool | None = None) ->
     async def notes(subject: str) -> Content:
         return Content("text/plain", text=f"notes for {subject}", ttl_ms=5000)
 
+    _domain_tools(service)
     return service
+
+
+def _domain_tools(service: Service) -> None:
+    """One reader tool (``ref.echo``) and one operator tool (``ref.run``, a ``handle`` tool) for the kit."""
+    schema: dict[str, JSON] = {"type": "object", "properties": {"text": {"type": "string"}}}
+
+    @service.tool(
+        f"{TOOL}.ref.echo",
+        input_schema=schema,
+        hints=ActionHints(read_only=True, destructive=False, idempotent=True, long="sync"),
+        audience="reader",
+        title="Echo",
+        description="Return the arguments.",
+    )
+    async def echo(ctx: ToolContext, args: Mapping[str, JSON]) -> ActionResult:
+        return ActionResult(ok=True, message="echo", data={"args": dict(args)})
+
+    @service.tool(
+        f"{TOOL}.ref.run",
+        input_schema={"type": "object", "properties": {}},
+        hints=ActionHints(read_only=False, destructive=True, idempotent=False, long="handle"),
+        audience="operator",
+        title="Run",
+        description="Start a background run and finish it.",
+    )
+    async def run(ctx: ToolContext, args: Mapping[str, JSON]) -> OpHandle:
+        handle = ctx.ops.start(tool=f"{TOOL}.ref.run", message="started")
+        ctx.ops.finish(handle, result=ActionResult(ok=True, message="run done"))
+        return handle
 
 
 def _status(state: str) -> Frame:

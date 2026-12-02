@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -112,6 +113,45 @@ class Target:
         if not index.sources:
             raise Skip("no live source in the subject index")
         return index.sources[0].id
+
+    @asynccontextmanager
+    async def scoped(self, scope: str) -> AsyncIterator[SvcClient]:
+        """A fresh in-process client whose requests run as ``scope`` (``reader``/``operator``).
+
+        Skips when the target has no in-process service (the scope of a real endpoint comes from its token)."""
+        if self.service is None:
+            raise Skip("needs an in-process provider to open a session under a scope")
+        from cli_svckit.consumer import SvcClient
+
+        if scope not in ("reader", "operator"):
+            raise ValueError(f"unknown scope {scope!r}")
+        client = SvcClient.in_process(self.service, scope="reader" if scope == "reader" else "operator")
+        try:
+            yield client
+        finally:
+            await client.aclose()
+
+    @asynccontextmanager
+    async def shim(self) -> AsyncIterator[SvcClient]:
+        """A fresh in-process client of the stdio shim's server (``domain_tools=False``); Skip without a service."""
+        if self.service is None:
+            raise Skip("needs an in-process provider to build the shim server")
+        from cli_svckit._mcp.client import Session, memory_open
+        from cli_svckit._mcp.server import build_server
+        from cli_svckit.api.types import McpInfo
+        from cli_svckit.consumer import SvcClient
+
+        server = build_server(self.service, domain_tools=False)
+
+        async def opener(stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
+            return await memory_open(stack, extensions, server=server)
+
+        info = McpInfo("2026-07-28", "svc/1", self.service.service_state(), None, self.service.stdio)
+        client = SvcClient(Session(opener), in_process_info=info)
+        try:
+            yield client
+        finally:
+            await client.aclose()
 
     def emit(self, frame: Frame, source: str) -> None:
         """Emit ``frame`` on ``source`` (in-process only)."""

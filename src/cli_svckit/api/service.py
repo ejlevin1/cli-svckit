@@ -16,8 +16,10 @@ Example::
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import inspect
+import re
 import threading
 import time
 import weakref
@@ -25,12 +27,14 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from cli_svckit.api.types import (
+    AUDIENCES,
     DEFAULT_HINTS,
     HEALTH_SCHEMA,
     JSON,
+    LONG_MODES,
     PROFILE,
     PROFILE_REVISION,
     PROTOCOL_VERSION,
@@ -38,6 +42,7 @@ from cli_svckit.api.types import (
     ActionError,
     ActionHints,
     ActionResult,
+    Audience,
     Content,
     Frame,
     FrameType,
@@ -45,11 +50,14 @@ from cli_svckit.api.types import (
     OpHandle,
     OpState,
     OpStatus,
+    PeerCreds,
     ResourceSpec,
+    Scope,
     ServiceState,
     SourceInfo,
     SubjectIndex,
     SubjectPattern,
+    ToolInfo,
 )
 from cli_svckit.contract.envelope import new_op_id
 
@@ -58,6 +66,10 @@ ProgressReporter = Callable[[float, "float | None", str], Awaitable[None]]
 
 ActionHandler = Callable[["ActionContext", Mapping[str, JSON]], Awaitable["ActionResult | OpHandle"]]
 """``async (ctx, args) -> ActionResult | OpHandle``."""
+ToolHandler = Callable[["ToolContext", Mapping[str, JSON]], Awaitable["ActionResult | OpHandle"]]
+"""``async (ctx, args) -> ActionResult | OpHandle`` of a domain tool (raise :class:`ActionError` to fail)."""
+OpLookup = Callable[[str], "OpStatus | None"]
+"""``(op_id) -> OpStatus | None``: read-through for operations the store does not hold (a provider-owned journal)."""
 HealthHandler = Callable[[], Awaitable[Health]]
 """``async () -> Health``: cheap, called often."""
 DoctorHandler = Callable[["ActionContext", bool], Awaitable[Health]]
@@ -116,30 +128,59 @@ class OpStore:
 
     ``start`` returns a handle, ``update``/``finish`` change it, ``get`` reads it and ``listen`` follows it until it
     reaches a terminal state. Finished operations are kept up to ``keep_finished`` (oldest dropped first).
+
+    ``lookup`` (sync ``(op_id) -> OpStatus | None``) is consulted by ``get`` for ids the store does not hold, e.g. a
+    provider's own journal of older operations. Looked-up operations are read-only here.
     """
 
-    def __init__(self, *, clock: Callable[[], float] = time.time, keep_finished: int = 256) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.time,
+        keep_finished: int = 256,
+        lookup: OpLookup | None = None,
+    ) -> None:
         self._clock = clock
         self._keep = keep_finished
+        self._lookup = lookup
         self._ops: dict[str, OpStatus] = {}
         self._finished: deque[str] = deque()
         self._watches: dict[str, set[_Watch]] = {}
 
-    def start(self, action: Action | str, message: str = "") -> OpHandle:
-        """Register a new working operation for ``action`` and return its handle."""
+    def start(self, action: Action | str | None = None, message: str = "", *, tool: str | None = None) -> OpHandle:
+        """Register a new working operation for a lifecycle ``action`` or a domain ``tool`` (exactly one)."""
+        if (action is None) == (tool is None):
+            raise ValueError("start needs exactly one of action or tool")
         op_id = new_op_id(self._clock)
         while op_id in self._ops:
             op_id = new_op_id(self._clock)
-        handle = OpHandle(id=op_id, action=Action(action))
+        handle = OpHandle(id=op_id, action=None, tool=tool) if action is None else OpHandle(op_id, Action(action))
         self._ops[op_id] = OpStatus(handle=handle, state=OpState.WORKING, message=message)
         return handle
 
+    @property
+    def lookup(self) -> OpLookup | None:
+        """The read-through for unknown ids (None when not set)."""
+        return self._lookup
+
+    def set_lookup(self, lookup: OpLookup | None) -> None:
+        """Set (or clear) the read-through for unknown ids."""
+        self._lookup = lookup
+
     def get(self, handle: OpHandle | str) -> OpStatus | None:
-        """Return the current status (by handle or id), or None when unknown or evicted."""
-        return self._ops.get(handle if isinstance(handle, str) else handle.id)
+        """Return the current status (by handle or id), or None when unknown or evicted.
+
+        Ids the store does not hold are read through ``lookup`` when one is set.
+        """
+        op_id = handle if isinstance(handle, str) else handle.id
+        status = self._ops.get(op_id)
+        if status is None and self._lookup is not None:
+            status = self._lookup(op_id)
+        return status
 
     def _require(self, handle: OpHandle | str) -> OpStatus:
-        status = self.get(handle)
+        """Return a status this store holds (looked-up operations cannot be changed here)."""
+        status = self._ops.get(handle if isinstance(handle, str) else handle.id)
         if status is None:
             raise KeyError(f"unknown operation {handle if isinstance(handle, str) else handle.id!r}")
         return status
@@ -207,9 +248,18 @@ class OpStore:
         return new
 
     async def listen(self, handle: OpHandle | str) -> AsyncIterator[OpStatus]:
-        """Yield the current status, then each change (intermediate progress may coalesce) until terminal."""
+        """Yield the current status, then each change (intermediate progress may coalesce) until terminal.
+
+        An operation found only through ``lookup`` yields its status once (nothing here can change it).
+        """
+        op_id = handle if isinstance(handle, str) else handle.id
+        if op_id not in self._ops:
+            looked = self.get(op_id)
+            if looked is None:
+                raise KeyError(f"unknown operation {op_id!r}")
+            yield looked
+            return
         status = self._require(handle)
-        op_id = status.handle.id
         watch = _Watch()
         self._watches.setdefault(op_id, set()).add(watch)
         try:
@@ -241,6 +291,31 @@ class ActionContext:
 
     service: Service
     action: Action
+    ops: OpStore = field(default_factory=OpStore)
+    op: OpHandle | None = None
+    reporter: ProgressReporter | None = None
+
+    async def progress(self, done: float, total: float | None = None, message: str = "") -> None:
+        """Report progress: ``done`` of ``total`` units (total unknown when None)."""
+        if self.op is not None:
+            fraction = done / total if total else None
+            self.ops.update(self.op, progress=fraction, message=message)
+        if self.reporter is not None:
+            await self.reporter(done, total, message)
+
+
+@dataclass
+class ToolContext:
+    """What a domain tool handler gets besides its arguments.
+
+    ``scope`` is what the caller may do (``reader`` or ``operator``); ``peer`` the credentials of the calling process
+    when the transport can tell (None otherwise). ``progress`` behaves as :meth:`ActionContext.progress`.
+    """
+
+    service: Service
+    tool: str
+    scope: Scope = "reader"
+    peer: PeerCreds | None = None
     ops: OpStore = field(default_factory=OpStore)
     op: OpHandle | None = None
     reporter: ProgressReporter | None = None
@@ -406,6 +481,107 @@ class ActionRegistration:
     hints: ActionHints
 
 
+@dataclass(frozen=True)
+class ToolRegistration:
+    """A domain tool: its handler, input schema, hints and audience."""
+
+    name: str
+    handler: ToolHandler
+    input_schema: Mapping[str, JSON]
+    hints: ActionHints
+    audience: Audience = "operator"
+    title: str = ""
+    description: str = ""
+
+    def info(self) -> ToolInfo:
+        """Return the :class:`ToolInfo` clients see for this tool."""
+        return ToolInfo(
+            name=self.name,
+            title=self.title,
+            description=self.description,
+            input_schema=copy.deepcopy(self.input_schema),
+            hints=self.hints,
+            audience=self.audience,
+        )
+
+
+_SEGMENT = re.compile(r"[a-z][a-z0-9_-]*")
+_MAX_TOOL_NAME = 128
+RESERVED_NAMESPACE = "svc"
+"""First name segment reserved for the lifecycle tools; no domain tool may use it."""
+
+
+def _check_tool(
+    service: Service,
+    name: str,
+    input_schema: Mapping[str, JSON],
+    hints: ActionHints,
+    audience: str,
+) -> None:
+    """Raise ValueError when a domain tool registration breaks a naming, schema or audience rule."""
+    if not isinstance(name, str) or not name:
+        raise ValueError("tool name must be a non-empty string")
+    if name.split(".", 1)[0] == RESERVED_NAMESPACE:
+        raise ValueError(f"tool name {name!r}: the {RESERVED_NAMESPACE!r} namespace is reserved for lifecycle tools")
+    prefix = f"{service.tool}."
+    if not name.startswith(prefix):
+        raise ValueError(f"tool name {name!r} must start with {prefix!r}")
+    if len(name) > _MAX_TOOL_NAME:
+        raise ValueError(f"tool name {name!r} is longer than {_MAX_TOOL_NAME} characters")
+    rest = name[len(prefix) :]
+    if not rest or not all(_SEGMENT.fullmatch(seg) for seg in rest.split(".")):
+        raise ValueError(f"tool name {name!r}: each segment after {prefix!r} must match [a-z][a-z0-9_-]*")
+    if name in service.tools:
+        raise ValueError(f"tool {name!r} is already registered")
+    if not isinstance(input_schema, Mapping) or input_schema.get("type") != "object":
+        raise ValueError(f'tool {name!r}: input_schema must be a JSON object schema (with "type": "object")')
+    if not isinstance(hints, ActionHints):
+        raise ValueError(f"tool {name!r}: hints must be an ActionHints")
+    if hints.long not in LONG_MODES:
+        raise ValueError(f"tool {name!r}: hints.long must be one of {', '.join(LONG_MODES)}")
+    if audience not in AUDIENCES:
+        raise ValueError(f"tool {name!r}: audience must be one of {', '.join(AUDIENCES)}")
+    if audience == "reader" and (not hints.read_only or hints.destructive):
+        raise ValueError(f"tool {name!r}: a reader tool must be read-only and not destructive")
+
+
+class _ToolName(str):
+    """The service's command name that is also the :meth:`Service.tool` decorator (``service.tool("x.y", ...)``).
+
+    It compares, hashes, formats and serialises exactly like the plain string.
+    """
+
+    _service: Service
+
+    def __new__(cls, value: str, service: Service) -> _ToolName:
+        obj = super().__new__(cls, value)
+        obj._service = service
+        return obj
+
+    def __call__(
+        self,
+        name: str,
+        *,
+        input_schema: Mapping[str, JSON],
+        hints: ActionHints,
+        audience: Audience = "operator",
+        title: str = "",
+        description: str = "",
+    ) -> Callable[[_F], _F]:
+        """Register ``async (ctx: ToolContext, args) -> ActionResult | OpHandle`` as the domain tool ``name``.
+
+        ``name`` is ``<tool>.<segment>[.<segment>...]`` (segments ``[a-z][a-z0-9_-]*``, at most 128 characters; the
+        ``svc`` namespace is reserved); ``input_schema`` is a JSON object schema (copied); ``hints.long`` is the tool's
+        long mode; a ``reader`` tool must be read-only and not destructive. Every refusal is a ValueError.
+        """
+        return self._service._tool_decorator(
+            name, input_schema=input_schema, hints=hints, audience=audience, title=title, description=description
+        )
+
+    def __reduce__(self) -> tuple[type[str], tuple[str]]:
+        return (str, (str(self),))
+
+
 def _down() -> ServiceState:
     return ServiceState(up=False, pid=None)
 
@@ -438,7 +614,7 @@ class Service:
             if isinstance(stdio, str) or not stdio or not all(isinstance(a, str) and a for a in stdio):
                 raise ValueError("stdio must be a non-empty sequence of non-empty strings (an argv)")
             self.stdio = tuple(stdio)
-        self.tool = tool
+        self._tool_name = _ToolName(tool, self)
         self.version = version
         self.title = title or tool
         self.state_dir = state_dir
@@ -446,6 +622,7 @@ class Service:
         self._state = state
         self.ops = OpStore()
         self.actions: dict[Action, ActionRegistration] = {}
+        self.tools: dict[str, ToolRegistration] = {}
         self.health_handler: HealthHandler | None = None
         self.doctor_handler: DoctorHandler | None = None
         self.leases_handler: Callable[..., Any] | None = None
@@ -453,6 +630,74 @@ class Service:
         self.subject_resources: dict[str, tuple[ResourceSpec, SubjectResourceHandler]] = {}
         self.sources: dict[str, Source] = {}
         self._update_sinks: list[weakref.WeakMethod[Callable[[str, str | None], None]]] = []
+
+    @property
+    def tool(self) -> _ToolName:
+        """The command name (a plain ``str`` value); calling it registers a domain tool (``_ToolName.__call__``).
+
+        ``service.tool == "example-tool"`` and ``@service.tool("example-tool.build.status", ...)`` both work.
+        """
+        return self._tool_name
+
+    @tool.setter
+    def tool(self, value: str) -> None:
+        if not value:
+            raise ValueError("tool must be a non-empty command name")
+        self._tool_name = _ToolName(str(value), self)
+
+    def _tool_decorator(
+        self,
+        name: str,
+        *,
+        input_schema: Mapping[str, JSON],
+        hints: ActionHints,
+        audience: Audience = "operator",
+        title: str = "",
+        description: str = "",
+    ) -> Callable[[_F], _F]:
+        _check_tool(self, name, input_schema, hints, audience)
+        schema = cast("Mapping[str, JSON]", copy.deepcopy(dict(input_schema)))
+
+        def register(fn: _F) -> _F:
+            _need_async(fn, f"tool {name}")
+            if name in self.tools:
+                raise ValueError(f"tool {name!r} is already registered")
+            doc = (fn.__doc__ or "").strip()
+            self.tools[name] = ToolRegistration(
+                name=name,
+                handler=fn,
+                input_schema=schema,
+                hints=hints,
+                audience=audience,
+                title=title,
+                description=description or (doc.splitlines()[0] if doc else ""),
+            )
+            return fn
+
+        return register
+
+    def op_lookup(self, fn: _F) -> _F:
+        """Register a sync ``(op_id) -> OpStatus | None`` read-through for operations not held in memory.
+
+        ``ops.get`` (and so ``svc://ops/{id}``) consults it for unknown ids, e.g. a provider-owned journal.
+        """
+        if inspect.iscoroutinefunction(fn):
+            raise TypeError("op_lookup must be a plain (sync) function")
+        if self.ops.lookup is not None:
+            raise ValueError("op_lookup is already registered")
+        self.ops.set_lookup(fn)
+        return fn
+
+    def tool_context(
+        self,
+        name: str,
+        *,
+        scope: Scope = "reader",
+        peer: PeerCreds | None = None,
+        reporter: ProgressReporter | None = None,
+    ) -> ToolContext:
+        """Return a :class:`ToolContext` for the domain tool ``name`` bound to this service's op store."""
+        return ToolContext(service=self, tool=name, scope=scope, peer=peer, ops=self.ops, reporter=reporter)
 
     def _add_update_sink(self, sink: Callable[[str, str | None], None]) -> None:
         """Private seam: a running server registers its (bound-method) resource-updated hook."""
@@ -557,7 +802,7 @@ class Service:
             "revision": PROFILE_REVISION,
             "profile": PROFILE,
             "mcp": PROTOCOL_VERSION,
-            "tool": self.tool,
+            "tool": str(self.tool),
             "service_state": self.service_state().to_json(),
             "subjects": [s.to_json() for s in self.subjects],
             "health_schema": HEALTH_SCHEMA,

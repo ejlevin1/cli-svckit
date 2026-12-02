@@ -5,13 +5,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
 from cli_svckit.api.client import NotFound
 from cli_svckit.api.types import (
+    AUDIENCES,
     DEFAULT_HINTS,
     HEALTH_SCHEMA,
+    META_AUDIENCE,
+    META_LONG,
     PROFILE,
     PROFILE_REVISION,
     PROTOCOL_VERSION,
@@ -91,14 +95,20 @@ async def discover_no_endpoint(t: Target) -> str | None:
 
 
 async def _tools(t: Target) -> dict[str, Any]:
-    return {tool.name: tool for tool in (await (await t.raw()).list_tools()).tools}
+    return await _tools_of(t.client, await t.raw())
+
+
+async def _tools_of(client: Any, raw: Any) -> dict[str, Any]:
+    with client._scoped():  # in-process: the request runs under the client's scope
+        return {tool.name: tool for tool in (await raw.list_tools()).tools}
 
 
 async def tools_schemas(t: Target) -> str:
     tools = await _tools(t)
     known = {f"svc.{a.value}" for a in Action}
     expect(tools, "no tools listed")
-    expect(set(tools) <= known, f"unknown tools: {sorted(set(tools) - known)}")
+    lifecycle = {n for n in tools if n.split(".", 1)[0] == "svc"}
+    expect(lifecycle <= known, f"unknown tools: {sorted(lifecycle - known)}")
     for name, tool in tools.items():
         expect(isinstance(tool.input_schema, dict) and tool.input_schema.get("type") == "object", f"{name}: input")
         out = getattr(tool, "output_schema", None)
@@ -119,6 +129,123 @@ async def tools_annotations(t: Target) -> None:
         if got != want:
             bad.append(f"svc.{action.value}: {got} != {want}")
     expect(not bad, "annotations differ from the table (read_only, destructive, idempotent): " + "; ".join(bad))
+
+
+def _domain(tools: dict[str, Any]) -> dict[str, Any]:
+    return {n: tool for n, tool in tools.items() if n.split(".", 1)[0] != "svc"}
+
+
+_SEGMENT = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+async def tools_domain_namespaced(t: Target) -> str:
+    tools = _domain(await _tools(t))
+    ext = (await t.extensions()).get(PROFILE_EXT, {})
+    if not tools:
+        expect("tools" not in ext, "settings carry a `tools` key but no domain tool is listed")
+        raise Skip("the provider registers no domain tools")
+    expect(isinstance(ext.get("tools"), dict), "settings have no `tools` key although domain tools exist")
+    tool = ext.get("tool")
+    for name, entry in tools.items():
+        expect(name.startswith(f"{tool}.") and len(name) <= 128, f"{name}: not under the namespace {tool}.")
+        segments = name[len(str(tool)) + 1 :].split(".")
+        expect(all(_SEGMENT.fullmatch(s) for s in segments), f"{name}: malformed segment")
+        meta = getattr(entry, "meta", None) or {}
+        audience, long = meta.get(META_AUDIENCE), meta.get(META_LONG)
+        expect(audience in AUDIENCES, f"{name}: audience {audience!r} is not reader|operator")
+        expect(long in ("sync", "progress", "handle"), f"{name}: long mode {long!r}")
+        if audience == "reader":
+            ann = entry.annotations
+            expect(
+                ann is not None and ann.read_only_hint is True and ann.destructive_hint is False,
+                f"{name}: a reader tool must be readOnly and not destructive",
+            )
+    return f"{len(tools)} domain tools"
+
+
+async def tools_reader_scope(t: Target) -> str:
+    async with t.scoped("operator") as op_client, t.scoped("reader") as rd_client:
+        op_tools = await _tools_of(op_client, await op_client._session.control())
+        rd_tools = await _tools_of(rd_client, await rd_client._session.control())
+        domain = _domain(op_tools)
+        if not domain:
+            raise Skip("the provider registers no domain tools")
+        life = {n for n in op_tools if n not in domain}
+        expect(life == {n for n in rd_tools if n not in _domain(rd_tools)}, "the svc.* set differs between scopes")
+        hidden = [n for n, x in domain.items() if (x.meta or {}).get(META_AUDIENCE) == "operator"]
+        shown = [n for n, x in domain.items() if (x.meta or {}).get(META_AUDIENCE) == "reader"]
+        expect(not set(hidden) & set(rd_tools), f"reader lists operator tools: {sorted(set(hidden) & set(rd_tools))}")
+        expect(set(shown) <= set(rd_tools), "a reader tool is missing from the reader list")
+        for name in hidden:
+            hid = await _call_error(rd_client, name)
+            unk = await _call_error(rd_client, "zz-no-such-tool.none")
+            expect(hid is not None, f"{name}: callable under reader")
+            expect(
+                (hid or "").replace(name, "<n>") == (unk or "").replace("zz-no-such-tool.none", "<n>"),
+                f"{name}: a hidden tool does not answer like an unknown tool ({hid!r} vs {unk!r})",
+            )
+        for name in shown:
+            with rd_client._scoped():
+                raw = await rd_client._session.call_tool(name, {}, None)
+            expect(not raw.is_error, f"{name}: reader tool fails under reader scope")
+    return f"{len(hidden)} operator tools hidden, {len(shown)} reader tools callable"
+
+
+async def _call_error(client: Any, name: str) -> str | None:
+    """Text of the error a call to ``name`` answers with (None when it succeeded)."""
+    try:
+        with client._scoped():
+            result = await client._session.call_tool(name, {}, None)
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if not result.is_error:
+        return None
+    return " ".join(str(getattr(c, "text", "")) for c in result.content)
+
+
+async def tools_shim_no_domain(t: Target) -> str:
+    if t.service is None or not t.service.tools:
+        raise Skip("the provider registers no domain tools (or the target is not in-process)")
+    async with t.shim() as client:
+        raw = await client._session.control()
+        names = list(await _tools_of(client, raw))
+        stray = [n for n in names if n.split(".", 1)[0] != "svc"]
+        expect(not stray, f"the shim lists domain tools: {stray}")
+        expect(names, "the shim lists no tools")
+        ext = dict(getattr(raw.server_capabilities, "extensions", None) or {}).get(PROFILE_EXT, {})
+        expect("tools" not in ext, "the shim's settings carry a `tools` key")
+    return "no domain tools on the shim"
+
+
+async def ops_tool_doc(t: Target) -> str:
+    if t.service is None or not t.service.tools:
+        raise Skip("the provider registers no domain tools (or the target is not in-process)")
+    names = [n for n, reg in t.service.tools.items() if reg.hints.long == "handle" and reg.audience == "operator"]
+    if not names:
+        raise Skip("no operator tool with long mode handle")
+    async with t.scoped("operator") as client:
+        handle = await client.call_tool(names[0])
+        expect(isinstance(handle, OpHandle), f"{names[0]} returned no op handle")
+        assert isinstance(handle, OpHandle)
+        text, _, _ = await _read_via(client, handle.uri)
+        doc = json.loads(text)
+        _validate("op.v1", doc)
+        expect(doc.get("action") == "tool" and doc.get("tool") == names[0], f"op doc names {doc.get('action')!r}")
+    # a lifecycle op doc carries no tool key
+    life = [a for a in (Action.STOP, Action.RESTART) if f"svc.{a.value}" in await _tools(t)]
+    if life:
+        res = await t.client.call(life[0])
+        if isinstance(res, OpHandle):
+            text, _, _ = await _read(t, res.uri)
+            expect("tool" not in json.loads(text), "a lifecycle op doc carries a `tool` key")
+    return f"{names[0]}: action=tool"
+
+
+async def _read_via(client: Any, uri: str) -> tuple[str, str, Any]:
+    result = await client._session.read_resource(uri)
+    expect(result.contents, f"{uri}: empty result")
+    item = result.contents[0]
+    return str(getattr(item, "text", "") or ""), str(getattr(item, "mime_type", "") or ""), result
 
 
 # --- resources ------------------------------------------------------------------------------------------------------
@@ -395,6 +522,10 @@ PROVIDER_CHECKS: CheckList = [
     ("discover.no-endpoint-extension", discover_no_endpoint),
     ("tools.schemas", tools_schemas),
     ("tools.annotations", tools_annotations),
+    ("tools.domain-namespaced", tools_domain_namespaced),
+    ("tools.reader-scope", tools_reader_scope),
+    ("tools.shim-no-domain", tools_shim_no_domain),
+    ("ops.tool-doc", ops_tool_doc),
     ("resources.health", resources_health),
     ("resources.doctor-leases", resources_doctor_leases),
     ("resources.listen-updates", resources_listen_updates),
