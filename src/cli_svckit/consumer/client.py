@@ -190,7 +190,7 @@ class SvcClient:
         async def opener(stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
             return await memory_open(stack, extensions, server=server)
 
-        info = McpInfo("2026-07-28", "svc/1", service.service_state(), None, (service.tool, "svc", "mcp"))
+        info = McpInfo("2026-07-28", "svc/1", service.service_state(), None, service.stdio)
         return cls(Session(opener), in_process_info=info, reconnect_delay=reconnect_delay)
 
     # --- plumbing -----------------------------------------------------------------------------------------------
@@ -293,11 +293,12 @@ class SvcClient:
 
     async def index(self, subject: str) -> SubjectIndex:
         """What the service offers for ``subject`` (resources and live sources)."""
-        return _parse(SubjectIndex.from_json, await self._read_json(await self._uri("subject", subject)))
+        uri = await self._uri("subject", quote(subject, safe=""))
+        return _parse(SubjectIndex.from_json, await self._read_json(uri))
 
     async def read(self, subject: str, name: str) -> Content:
         """Read resource ``name`` of ``subject``."""
-        uri = await self._uri("subject", subject, name)
+        uri = await self._uri("subject", quote(subject, safe=""), quote(name, safe=""))
         result = await self._session.read_resource(uri)
         if not result.contents:
             raise NotFound(f"empty resource {uri}")
@@ -305,7 +306,7 @@ class SvcClient:
 
     async def watch_resource(self, subject: str, name: str | None = None) -> AsyncIterator[Content]:
         """Yield resource ``name`` of ``subject`` now and after every update (the index when ``name`` is None)."""
-        uri = await self._uri("subject", quote(subject, safe=""), *(() if name is None else (name,)))
+        uri = await self._uri("subject", quote(subject, safe=""), *(() if name is None else (quote(name, safe=""),)))
         gen = self._subs.watch(uri)
         try:
             async for _ in gen:
