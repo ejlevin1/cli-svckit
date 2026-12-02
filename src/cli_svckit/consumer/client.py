@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
+from urllib.parse import quote
 
 from cli_svckit.api.client import ClientError, NotFound, ProgressCallback, Unavailable
 from cli_svckit.api.types import (
@@ -300,14 +301,20 @@ class SvcClient:
         result = await self._session.read_resource(uri)
         if not result.contents:
             raise NotFound(f"empty resource {uri}")
-        item = result.contents[0]
-        mime = str(getattr(item, "mime_type", "") or "application/octet-stream")
-        ttl = getattr(result, "ttl_ms", None)
-        if getattr(item, "text", None) is not None:
-            return Content(mime, text=str(item.text), ttl_ms=ttl)
-        import base64
+        return _content_of(result)
 
-        return Content(mime, data=base64.b64decode(item.blob), ttl_ms=ttl)
+    async def watch_resource(self, subject: str, name: str | None = None) -> AsyncIterator[Content]:
+        """Yield resource ``name`` of ``subject`` now and after every update (the index when ``name`` is None)."""
+        uri = await self._uri("subject", quote(subject, safe=""), *(() if name is None else (name,)))
+        gen = self._subs.watch(uri)
+        try:
+            async for _ in gen:
+                result = await self._session.read_resource(uri)
+                if not result.contents:
+                    raise NotFound(f"empty resource {uri}")
+                yield _content_of(result)
+        finally:
+            await gen.aclose()
 
     async def live(self, source: str, *, resume: ResumeToken | None = None) -> AsyncIterator[LiveEvent]:
         """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor)."""
@@ -347,6 +354,17 @@ class SvcClient:
 
     async def __aexit__(self, *exc: object) -> None:
         await self.aclose()
+
+
+def _content_of(result: Any) -> Content:
+    item = result.contents[0]
+    mime = str(getattr(item, "mime_type", "") or "application/octet-stream")
+    ttl = getattr(result, "ttl_ms", None)
+    if getattr(item, "text", None) is not None:
+        return Content(mime, text=str(item.text), ttl_ms=ttl)
+    import base64
+
+    return Content(mime, data=base64.b64decode(item.blob), ttl_ms=ttl)
 
 
 def _parse(fn: Callable[[Any], _T], doc: Any) -> _T:

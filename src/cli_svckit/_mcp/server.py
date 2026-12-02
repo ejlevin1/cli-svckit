@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import importlib
 import sys
@@ -9,6 +10,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import anyio
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
@@ -83,6 +85,7 @@ class _SyncBus:
 
     def __init__(self) -> None:
         self._listeners: dict[object, Callable[[ServerEvent], None]] = {}
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     def emit(self, event: ServerEvent) -> None:
         for listener in list(self._listeners.values()):
@@ -96,6 +99,7 @@ class _SyncBus:
         await anyio.lowlevel.checkpoint()
 
     def subscribe(self, listener: Callable[[ServerEvent], None]) -> Callable[[], None]:
+        self.loop = asyncio.get_running_loop()  # the loop the server runs on (notify_updated may come from a thread)
         token = object()
         self._listeners[token] = listener
         return lambda: self._listeners.pop(token, None) and None
@@ -122,6 +126,26 @@ class FeatureContext:
                 cb(uri)
             except Exception as exc:
                 print(f"svckit: resource listener failed: {exc!r}", file=sys.stderr)
+
+    def notify_subject(self, subject: str, name: str | None) -> None:
+        """Thread-safe, non-blocking :meth:`notify_updated` for a subject resource (no-op before a client listens)."""
+        uri = f"{self.service.tool}://subject/{quote(subject, safe='')}"
+        if name is not None:
+            uri = f"{uri}/{name}"
+        loop = self._bus.loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self.notify_updated(uri)
+        else:
+            try:
+                loop.call_soon_threadsafe(self.notify_updated, uri)
+            except RuntimeError:  # loop closed meanwhile
+                pass
 
     def add_resource_listener(self, cb: ResourceListener) -> Callable[[], None]:
         """Call ``cb(uri)`` on every :meth:`notify_updated`; returns the remover."""
@@ -171,6 +195,7 @@ def build_server(service: Service) -> MCPServer:
         middleware=[_trace_middleware],
     )
     ctx = FeatureContext(mcp=mcp, service=service, _bus=bus)
+    service._add_update_sink(ctx.notify_subject)
     for module in FEATURE_MODULES:
         install = _load_install(module)
         if install is not None:

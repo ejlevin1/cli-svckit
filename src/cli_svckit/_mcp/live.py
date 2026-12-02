@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import json
+import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -182,6 +183,7 @@ class _Live:
         self.source_keys: dict[str, dict[str, Any]] = {}
         self.fingerprints: dict[str, str] = {}
         self.prefix = f"{ctx.service.tool}://live/"
+        self._tasks: set[asyncio.Task[None]] = set()
 
     def resource_uris(self, source: str) -> list[str]:
         base = f"{self.prefix}{source}"
@@ -214,14 +216,35 @@ class _Live:
             return bool(match_subject(args["subject"], service.subjects))
         return any(fnmatch.fnmatchcase(p.glob, args["pattern"]) or p.glob == args["pattern"] for p in service.subjects)
 
-    def sources_doc(self, args: dict[str, Any]) -> dict[str, Any]:
-        infos = [s.info().to_json() for s in self.ctx.service.sources.values()] if self.served(args) else []
+    async def sources_doc(self, args: dict[str, Any]) -> dict[str, Any]:
+        service = self.ctx.service
+        if not self.served(args):
+            return {**args, "sources": []}
+        handler = service.subject_index_handler
+        if handler is not None and "subject" in args:
+            found = await handler(args["subject"])
+            infos = [i.to_json() for i in found.sources if i.id in service.sources]
+            # the handler lists the source; its live state (e.g. active) comes from the source itself
+            infos = [service.sources[i["id"]].info().to_json() for i in infos]
+        else:
+            infos = [s.info().to_json() for s in service.sources.values()]
         return {**args, "sources": infos}
 
     def refresh(self) -> None:
         """Publish the sources of every watched subject whose set changed since the last publish."""
+        task = asyncio.get_running_loop().create_task(self._refresh())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _refresh(self) -> None:
         for key, args in list(self.source_keys.items()):
-            doc = self.sources_doc(args)
+            try:
+                doc = await self.sources_doc(args)
+            except Exception as exc:  # a failing handler must not stop the other subjects
+                print(f"svckit: subject index handler failed: {exc!r}", file=sys.stderr)
+                continue
+            if key not in self.source_keys:
+                continue
             fp = json.dumps(doc, sort_keys=True)
             if self.fingerprints.get(key) != fp:
                 self.fingerprints[key] = fp

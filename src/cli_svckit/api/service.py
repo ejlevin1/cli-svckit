@@ -20,6 +20,7 @@ import importlib
 import inspect
 import threading
 import time
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -442,6 +443,27 @@ class Service:
         self.subject_index_handler: SubjectIndexHandler | None = None
         self.subject_resources: dict[str, tuple[ResourceSpec, SubjectResourceHandler]] = {}
         self.sources: dict[str, Source] = {}
+        self._update_sinks: list[weakref.WeakMethod[Callable[[str, str | None], None]]] = []
+
+    def _add_update_sink(self, sink: Callable[[str, str | None], None]) -> None:
+        """Private seam: a running server registers its (bound-method) resource-updated hook."""
+        self._update_sinks.append(weakref.WeakMethod(sink))
+
+    def notify_updated(self, subject: str, name: str | None = None) -> None:
+        """Tell subscribed clients that a subject resource (or its index when ``name`` is None) changed.
+
+        Thread-safe and never blocks; a no-op when no server is running.
+        """
+        live = []
+        for ref in list(self._update_sinks):
+            sink = ref()
+            if sink is None:
+                if ref in self._update_sinks:
+                    self._update_sinks.remove(ref)
+                continue
+            live.append(sink)
+        for sink in live:
+            sink(subject, name)
 
     def service_state(self) -> ServiceState:
         """Call the ``state`` callable."""
