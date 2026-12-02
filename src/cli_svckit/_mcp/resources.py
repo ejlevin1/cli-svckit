@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextvars
 import json
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote
+from urllib.parse import quote
 
 from mcp.server.mcpserver.exceptions import ResourceNotFoundError
 from mcp.server.mcpserver.resources.templates import ResourceSecurity
@@ -105,13 +105,14 @@ def install(ctx: FeatureContext) -> None:
         security=security,
     )
     async def subject_index(subject: str) -> str:
-        subject = unquote(subject) if "%" in subject else subject
+        # the SDK already percent-decodes template params: do not decode again (index and content must agree)
         doc = await index_doc(subject)
         _TTL.set((INDEX_TTL_MS, None))
         fp = _fingerprint(doc)
-        if seen.get(subject, fp) != fp:
-            changed()
-        seen[subject] = fp
+        if _served(service, subject):  # only served subjects are tracked: the map stays bounded by the patterns
+            if seen.get(subject, fp) != fp:
+                changed()
+            seen[subject] = fp
         return json.dumps(doc)
 
     @mcp.resource(
@@ -137,13 +138,16 @@ def install(ctx: FeatureContext) -> None:
 
 
 def _quote(subject: str) -> str:
-    from urllib.parse import quote
-
     return quote(subject, safe="")
 
 
 def _wrap_read(mcp: Any) -> None:
-    """Stamp ``ttlMs`` of the resource that was just read onto the ``resources/read`` result."""
+    """Stamp ``ttlMs`` of the resource that was just read onto the ``resources/read`` result.
+
+    The SDK (mcp 2.3) has no per-read hook, so this wraps the private ``_lowlevel_server`` request handler;
+    ``test_wrap_read_hook_exists`` fails loudly when a newer SDK moves it. A list_changed notification is
+    emitted when an index is re-read with changed content or when the provider calls ``notify_updated``.
+    """
     entries = mcp._lowlevel_server._request_handlers
     entry = entries["resources/read"]
     inner = entry.handler

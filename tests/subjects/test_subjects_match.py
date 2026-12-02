@@ -148,3 +148,14 @@ def test_markdown_policy() -> None:
     assert markdown_policy.ALLOW_IMAGES is False
     assert markdown_policy.LINK_SCHEMES == ("http", "https")
     assert markdown_policy.ESCAPE_FIRST is True
+
+
+def test_forget_subject_notifies_once_and_unlinks_items() -> None:
+    store = SubjectStore()
+    store.add("repo://a", "x")
+    store.add("repo://a", "y")
+    seen: list[str] = []
+    store.add_listener(seen.append)
+    assert store.forget_subject("repo://a")
+    assert seen == ["repo://a"]
+    assert store.subjects("x") == frozenset() and not store.forget_subject("repo://a")

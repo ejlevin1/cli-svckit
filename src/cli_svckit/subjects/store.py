@@ -90,10 +90,18 @@ class SubjectStore:
 
     def forget_subject(self, subject: str) -> bool:
         """Drop ``subject`` and all its links."""
-        items = list(self._by_subject.get(subject, ()))
+        items = self._by_subject.pop(subject, None)
+        if not items:
+            return False
         for item in items:
-            self.remove(subject, item)
-        return bool(items)
+            subjects = self._by_item.get(item)
+            if subjects is not None:
+                subjects.discard(subject)
+                if not subjects:
+                    del self._by_item[item]
+        self._save()
+        self._notify(subject)
+        return True
 
     def items(self, subject: str) -> frozenset[str]:
         """Items of ``subject`` (empty for an unknown subject)."""

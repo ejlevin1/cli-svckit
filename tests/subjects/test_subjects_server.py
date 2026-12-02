@@ -132,3 +132,17 @@ async def test_list_changed_when_index_changes(monkeypatch: pytest.MonkeyPatch) 
         assert sum(isinstance(e, ResourcesListChanged) for e in events) == 1
         ctx.notify_updated(uri(SUBJECT))
         assert sum(isinstance(e, ResourcesListChanged) for e in events) == 2
+
+
+async def test_percent_encoded_subject_index_matches_read() -> None:
+    subject = "repo://alice/a%20b"
+    async with Client(build_server(make_service())) as client:
+        doc = json.loads((await client.read_resource(uri(subject))).contents[0].text)  # type: ignore[union-attr]
+        assert [r["name"] for r in doc["resources"]] == ["log"]
+        result = await client.read_resource(doc["resources"][0]["uri"])
+        assert result.contents[0].text == f"log of {subject}"  # type: ignore[union-attr]
+
+
+def test_wrap_read_hook_exists() -> None:
+    handlers = build_server(make_service())._lowlevel_server._request_handlers
+    assert hasattr(handlers["resources/read"], "handler")
