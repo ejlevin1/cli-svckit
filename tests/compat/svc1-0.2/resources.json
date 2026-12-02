@@ -1,0 +1,23 @@
+[
+  {
+    "description": "Result of the last doctor run, or a quick one when none ran.",
+    "mimeType": "application/json",
+    "name": "doctor",
+    "title": "Doctor report",
+    "uri": "svc://doctor"
+  },
+  {
+    "description": "Service health (schema health.v1).",
+    "mimeType": "application/health+json",
+    "name": "health",
+    "title": "Health",
+    "uri": "svc://health"
+  },
+  {
+    "description": "Active coordination leases.",
+    "mimeType": "application/json",
+    "name": "leases",
+    "title": "Leases",
+    "uri": "svc://leases"
+  }
+]

@@ -61,6 +61,30 @@
     },
     "live": {
       "type": "object"
+    },
+    "tools": {
+      "type": "object",
+      "description": "Present when the provider registers domain tools (0.3+); optional.",
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audiences": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "reader",
+              "operator"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "namespace",
+        "audiences"
+      ]
     }
   },
   "required": [

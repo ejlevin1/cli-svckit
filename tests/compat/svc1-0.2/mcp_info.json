@@ -1,0 +1,15 @@
+{
+  "endpoint": null,
+  "profile": "svc/1",
+  "protocol": "2026-07-28",
+  "schema": "svckit.mcp-info/1",
+  "service": {
+    "pid": 4242,
+    "up": true
+  },
+  "stdio": [
+    "example-tool",
+    "svc",
+    "mcp"
+  ]
+}

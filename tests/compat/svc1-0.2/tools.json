@@ -1,0 +1,424 @@
+[
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "sync"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Complete Example Tool.",
+    "inputSchema": {
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "facts": {
+          "properties": {
+            "capped": {
+              "type": "boolean"
+            },
+            "duration_s": {
+              "type": "number"
+            },
+            "forced_now": {
+              "type": "boolean"
+            },
+            "targets": {
+              "additionalProperties": {
+                "properties": {
+                  "healthy": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "new_pid": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "new_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "old_pid": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "old_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "restarted": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "restarted"
+                ],
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "waited_s": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "targets",
+            "duration_s",
+            "waited_s",
+            "capped",
+            "forced_now"
+          ],
+          "type": "object"
+        },
+        "op": {
+          "properties": {
+            "affected": {
+              "properties": {
+                "pids": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "by": {
+              "type": "object"
+            },
+            "deadline": {
+              "type": "number"
+            },
+            "expires_at": {
+              "type": "number"
+            },
+            "id": {
+              "pattern": "^op-",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "lease": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "now": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "started_at": {
+              "type": "number"
+            },
+            "targets": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "wait_for": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "targets"
+          ],
+          "type": "object"
+        },
+        "outcome": {
+          "enum": [
+            "ok",
+            "failed",
+            "partial",
+            "aborted"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "outcome",
+        "facts"
+      ],
+      "type": "object"
+    },
+    "name": "svc.complete",
+    "title": "Complete Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "progress"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Doctor Example Tool.",
+    "inputSchema": {
+      "properties": {
+        "deep": {
+          "type": "boolean"
+        },
+        "fix": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.doctor",
+    "title": "Doctor Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "progress"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Install Example Tool.",
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "overrides": {
+          "type": "object"
+        },
+        "scope": {
+          "enum": [
+            "cli",
+            "state",
+            "all"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.install",
+    "title": "Install Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "sync"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Prepare Example Tool.",
+    "inputSchema": {
+      "properties": {
+        "op": {
+          "properties": {
+            "affected": {
+              "properties": {
+                "pids": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "by": {
+              "type": "object"
+            },
+            "deadline": {
+              "type": "number"
+            },
+            "expires_at": {
+              "type": "number"
+            },
+            "id": {
+              "pattern": "^op-",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "lease": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "now": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "started_at": {
+              "type": "number"
+            },
+            "targets": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "wait_for": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "targets"
+          ],
+          "type": "object"
+        },
+        "poll": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "op",
+        "poll"
+      ],
+      "type": "object"
+    },
+    "name": "svc.prepare",
+    "title": "Prepare Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "handle"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Restart Example Tool.",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {
+        "args": {
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.restart",
+    "title": "Restart Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "progress"
+    },
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Start Example Tool.",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {
+        "args": {
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.start",
+    "title": "Start Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "handle"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop Example Tool.",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {
+        "args": {
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.stop",
+    "title": "Stop Example Tool"
+  },
+  {
+    "_meta": {
+      "io.github.ejlevin1.svckit/long": "progress"
+    },
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Uninstall Example Tool.",
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "overrides": {
+          "type": "object"
+        },
+        "scope": {
+          "enum": [
+            "cli",
+            "state",
+            "all"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "svc.uninstall",
+    "title": "Uninstall Example Tool"
+  }
+]
