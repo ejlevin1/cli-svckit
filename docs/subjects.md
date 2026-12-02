@@ -16,6 +16,13 @@ patterns = [SubjectPattern("example://jobs/*", {"kind": "job"})]
 assert patterns[0].matches("example://jobs/build-1")
 ```
 
+A provider serves every subject its glob matches. `attrs` describe the provider for routers: `SubjectRouter`
+compares them with `Provider.attrs`. `match_subject(uri, patterns)` without attrs is glob-only; with `attrs` given
+(even `{}`) a pattern's filters must be present and equal.
+
+In the index and content URIs the subject is percent-encoded (`quote(subject, safe="")`, so `/` and `:` become `%2F`
+and `%3A`); the server decodes it exactly once, so a subject that contains a literal `%2F` is kept as is.
+
 `cli_svckit.subjects` has `validate_subject`, `match_subject` and `SubjectStore` (a small persisted map from
 subjects to items, with change listeners, for providers that track the subjects they have seen).
 

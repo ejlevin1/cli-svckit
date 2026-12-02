@@ -215,6 +215,7 @@ class _Live:
                 validate_subject(args["subject"])
             except ValueError:
                 return False
+            # no attrs: glob-only; pattern attrs are consumer-routing filters (see fanout/router.py)
             return bool(match_subject(args["subject"], service.subjects))
         return any(fnmatch.fnmatchcase(p.glob, args["pattern"]) or p.glob == args["pattern"] for p in service.subjects)
 
