@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/frame-progress.v1.json",
+  "title": "frame-progress.v1",
+  "description": "A live `progress` frame: `done` of `total` units (total null when unknown).",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "progress"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "number",
+      "minimum": 0
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "number",
+          "minimum": 0
+        },
+        "total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "done"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "time",
+    "data"
+  ],
+  "examples": [
+    {
+      "type": "progress",
+      "id": "2",
+      "time": 1795000001.5,
+      "data": {
+        "done": 3,
+        "total": 10,
+        "message": "compiling"
+      }
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/health.v1.json",
+  "title": "health.v1",
+  "description": "Health of a service (svc/1 profile). Unknown fields are allowed (must-ignore).",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "ok",
+        "warn",
+        "fail"
+      ]
+    },
+    "service": {
+      "$ref": "#/$defs/service_state"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "service",
+    "checks"
+  ],
+  "$defs": {
+    "service_state": {
+      "type": "object",
+      "properties": {
+        "up": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "up",
+        "pid"
+      ]
+    },
+    "check": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "warn",
+            "fail"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "status": "ok",
+      "service": {
+        "up": true,
+        "pid": 4242
+      },
+      "checks": [
+        {
+          "name": "port",
+          "status": "ok",
+          "detail": "listening"
+        }
+      ],
+      "summary": "running"
+    },
+    {
+      "status": "fail",
+      "service": {
+        "up": false,
+        "pid": null
+      },
+      "checks": [],
+      "summary": "not running"
+    }
+  ]
+}

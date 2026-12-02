@@ -1,5 +1,6 @@
 import ast
 import pathlib
+import re
 import sys
 import tomllib
 
@@ -14,16 +15,23 @@ def test_version_matches_pyproject():
     print(f"VERSION: {cli_svckit.__version__}")
 
 
-def test_core_has_no_runtime_dependencies():
+def test_core_runtime_dependencies_are_only_mcp_and_typer():
+    """Owner decision (1 Dec 2026): mcp and typer are the only core dependencies."""
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert meta["project"]["dependencies"] == []
+    names = sorted(re.split(r"[<>=!~ \[;]", dep, maxsplit=1)[0] for dep in meta["project"]["dependencies"])
+    assert names == ["mcp", "typer"]
 
 
 def test_core_imports_stdlib_only():
-    """Optional extras (typer, rich, psutil) may only be imported lazily, inside functions."""
+    """Optional extras (typer, rich, psutil) may only be imported lazily, inside functions.
+
+    Owner decision (1 Dec 2026): mcp is a core dependency and MCP is an internal transport, so only the
+    private ``_mcp`` package may import ``mcp`` (and its anyio dependency) at module level.
+    """
     stdlib = set(sys.stdlib_module_names) | {"cli_svckit", "__future__"}
     for path in (ROOT / "src" / "cli_svckit").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = {"mcp", "anyio"} if "_mcp" in path.relative_to(ROOT / "src" / "cli_svckit").parts[:-1] else set()
         for node in tree.body:  # module level only
             names = []
             if isinstance(node, ast.Import):
@@ -31,7 +39,7 @@ def test_core_imports_stdlib_only():
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 names = [node.module]
             for n in names:
-                assert n.split(".")[0] in stdlib, f"{path.name}: top-level import of non-stdlib {n!r}"
+                assert n.split(".")[0] in stdlib | allowed, f"{path.name}: top-level import of non-stdlib {n!r}"
 
 
 def test_all_names_import():

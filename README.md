@@ -101,13 +101,24 @@ are not ready at the cap and `on_cap="abort"`, `OperationAborted` is raised and 
 - [docs/coordination.md](docs/coordination.md): the full prepare, run, complete sequence and the lease file.
 - [docs/contract.md](docs/contract.md): the wire contract.
 
+## MCP profile
+
+Profile `svc/1` exposes a tool's service as an MCP server ([MCP 2026-07-28](docs/standards.md)): lifecycle tools,
+health and operation resources, subjects, live frames, and `<tool> mcp info --json` for connection data. Start
+with [docs/profile.md](docs/profile.md) and the typed API in [docs/api.md](docs/api.md); more pages:
+[lifecycle](docs/lifecycle.md), [subjects](docs/subjects.md), [resources](docs/resources.md),
+[live](docs/live.md), [overload](docs/overload.md), [mcp info](docs/mcp-info.md),
+[clients without Events](docs/compat-clients.md), [standards](docs/standards.md).
+
 ## Design rules
 
 - Generic: every name, label, path, host and port comes from the consuming tool. Nothing site-specific
   lives here.
 - Small: launchd and systemd remain the supervisors. The library renders specs and talks to them; it is
   not a process manager.
-- Python 3.11+, zero runtime dependencies in the core.
+- Python 3.11+. Core dependencies: `mcp` and `typer`; `rich` is optional; the lease layer needs nothing.
+- Typed API, protocol hidden: providers and consumers use plain typed Python; MCP stays private.
+- Fast tests: the default suite is in-process; real stdio/HTTP tests are opt-in (`-m integration`).
 
 ## Development
 

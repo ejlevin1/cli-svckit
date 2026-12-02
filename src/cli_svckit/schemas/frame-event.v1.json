@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/frame-event.v1.json",
+  "title": "frame-event.v1",
+  "description": "A live `event` frame: something happened.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "event"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "number",
+      "minimum": 0
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {}
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "time",
+    "data"
+  ],
+  "examples": [
+    {
+      "type": "event",
+      "id": "3",
+      "time": 1795000002.0,
+      "data": {
+        "name": "restarted",
+        "data": {
+          "pid": 4243
+        }
+      }
+    }
+  ]
+}
