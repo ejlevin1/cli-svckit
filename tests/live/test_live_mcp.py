@@ -248,3 +248,39 @@ async def test_resume_through_events_client_has_no_dup_or_skip() -> None:
         await asyncio.wait_for(task2, 5)
     assert got == ["1", "2", "3"]
     assert len(got2) == len(set(got2)) == 2 and not set(got) & set(got2)
+
+
+async def test_resume_after_last_subscriber_left_replays_missed_frames() -> None:
+    service = make_service()
+    src = service.sources["build"]
+    async with mcp_client(service) as c:
+        stream = EventStream(c.events, FRAME, {"source": "build"})
+        got: list[str] = []
+
+        it = stream.__aiter__()
+
+        async def reader(s: Any, out: list[str], limit: int) -> None:
+            async for occ in s:
+                out.append(occ.data["id"])
+                if len(out) == limit:
+                    return
+
+        task = asyncio.ensure_future(reader(it, got, 3))
+        await settle(200)
+        for _ in range(3):
+            src.emit(live.event("e"))
+        await asyncio.wait_for(task, 5)
+        cursor = stream.cursor
+        assert cursor is not None
+        await it.aclose()  # type: ignore[attr-defined]  # last subscriber leaves: on_last fires, the feed stops
+        await settle(200)
+        for _ in range(4):
+            src.emit(live.event("missed"))
+        resumed = EventStream(c.events, FRAME, {"source": "build"}, cursor=cursor)
+        got2: list[str] = []
+        task2 = asyncio.ensure_future(reader(resumed.__aiter__(), got2, 5))
+        await settle(200)
+        src.emit(live.event("after"))
+        await asyncio.wait_for(task2, 5)
+    assert got == ["1", "2", "3"]
+    assert got2 == ["4", "5", "6", "7", "8"]

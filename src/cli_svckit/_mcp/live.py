@@ -35,6 +35,7 @@ from cli_svckit.live import (
     Redactor,
     ctrf_report,
     enforce_size,
+    gap,
     log_lines,
     redact,
     status,
@@ -90,8 +91,21 @@ class _Feed:
         self.scheduler = FrameScheduler(rate=live.rate, clock=live.clock)
         self.gaps = 0
         self._dirty = False
+        self._mark_truncated = False
+        self._replay(live.last_ids.get(key), key in live.last_ids)
         self.task = self.loop.create_task(self.scheduler.run(self._write, sleep=live.sleep))
         self.detach = source.add_listener(self._on_frame)
+
+    def _replay(self, last_id: str | None, resumed: bool) -> None:
+        """After a gap with no subscriber: replay what the source buffered since the last published frame."""
+        if not resumed or last_id is None:
+            return
+        frames, lost = self.source.frames_after(last_id)
+        if lost:
+            self._mark_truncated = True
+            self.scheduler.put(gap(0, "frames missed while no subscriber", time=self.live.wall()))
+        for frame in frames:
+            self._accept(frame)
 
     def stop(self) -> None:
         self.detach()
@@ -136,8 +150,11 @@ class _Feed:
             self.gaps += 1
             frame = Frame(frame.type, frame.data, time=frame.time or self.live.wall(), id=f"gap-{self.gaps}")
         doc = to_cloudevent(frame, self.source.id, self.traceparent)
-        if out.truncated:
+        if out.truncated or (self._mark_truncated and frame.type != FrameType.GAP):
             doc["truncated"] = True
+            self._mark_truncated = False
+        if frame.id is not None and not str(frame.id).startswith("gap-") and frame.id != "end":
+            self.live.last_ids[self.key] = frame.id
         self.live.events.publish(FRAME_EVENT, doc, key=self.key)
 
 
@@ -161,6 +178,7 @@ class _Live:
         self.sleep = sleep
         self.redactor = redactor
         self.feeds: dict[str, _Feed] = {}
+        self.last_ids: dict[str, str] = {}  # last source frame id published per key (survives on_last)
         self.source_keys: dict[str, dict[str, Any]] = {}
         self.fingerprints: dict[str, str] = {}
         self.prefix = f"{ctx.service.tool}://live/"
