@@ -7,7 +7,7 @@ import json
 import os
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import AsyncExitStack
+from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import quote
@@ -27,7 +27,9 @@ from cli_svckit.api.types import (
     OpHandle,
     OpStatus,
     ResumeToken,
+    Scope,
     SubjectIndex,
+    ToolInfo,
 )
 from cli_svckit.consumer.subscriptions import SubscriptionManager
 
@@ -40,6 +42,8 @@ Runner = Callable[[Sequence[str]], Awaitable[str]]
 """Runs a command and returns its stdout (raises on a failing exit); injectable for tests."""
 
 HEALTH_URI = "svc://health"
+LIFECYCLE_PREFIX = "svc."
+UNKNOWN_TOOL = "Unknown tool:"  # the server's answer for an unknown (or hidden) tool
 LIVE_EVENT = "svckit.live.frame"
 
 
@@ -87,9 +91,20 @@ def _frame_from_cloudevent(ce: Any) -> Frame:
 class _Flow:
     """Resolves how to connect (``mcp info`` -> HTTP or stdio) and opens connections for the session."""
 
-    def __init__(self, argv: Sequence[str], runner: Runner, connectors: Any) -> None:
+    def __init__(
+        self,
+        argv: Sequence[str],
+        runner: Runner,
+        connectors: Any,
+        *,
+        info: McpInfo | None = None,
+        token_file: str | None = None,
+        http_only: bool = False,
+    ) -> None:
         self.argv, self.runner, self.connectors = list(argv), runner, connectors
-        self.info: McpInfo | None = None
+        self.info: McpInfo | None = info
+        self.token_file = token_file
+        self.http_only = http_only
         self.transport = "unresolved"
         self.fallback_reason: str | None = None
 
@@ -107,19 +122,37 @@ class _Flow:
         ep = info.endpoint
         if ep is None or not info.service.up:
             return "service is not running"
-        if (problem := private_file_problem(ep.token_file, what="token file")) is not None:
+        token_file = self.token_file or ep.token_file
+        if (problem := private_file_problem(token_file, what="token file")) is not None:
             return problem
         if ep.unix_socket is not None and (problem := private_file_problem(ep.unix_socket, what="socket")) is not None:
             return problem
         try:
-            with open(ep.token_file, encoding="utf-8") as fh:
+            with open(token_file, encoding="utf-8") as fh:
                 token = fh.read().strip()
         except OSError as exc:
             return f"token file unreadable: {exc.strerror or exc}"
         return (ep, token) if token else "token file is empty"
 
+    async def _open_http_only(self, stack: AsyncExitStack, extensions: Sequence[Any], info: McpInfo) -> Any:
+        """HTTP to ``info.endpoint`` or :class:`Unavailable`: never runs ``mcp info``, never spawns stdio."""
+        ready = self._http_ready(info)
+        if isinstance(ready, str):
+            self.fallback_reason = ready
+            raise Unavailable(ready)
+        try:
+            client = await self.connectors.http(stack, ready[0], ready[1], extensions)
+        except Exception as exc:
+            self.fallback_reason = f"endpoint unreachable: {exc!r}"
+            raise Unavailable(self.fallback_reason) from exc
+        self.transport, self.fallback_reason = "http", None
+        return client
+
     async def open(self, stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
         info = self.info
+        if self.http_only:
+            assert info is not None
+            return await self._open_http_only(stack, extensions, info)
         if info is None:
             try:
                 info = await self.read_info()
@@ -164,6 +197,7 @@ class SvcClient:
         self._session = session
         self._flow = flow
         self._info = in_process_info
+        self._scope: Scope | None = None  # in-process only: the in-memory server runs a request in the sender's context
         self._subs = SubscriptionManager(self._listen, base_delay=reconnect_delay)
 
     # --- constructors -------------------------------------------------------------------------------------------
@@ -180,18 +214,57 @@ class SvcClient:
         return cls(Session(flow.open), flow=flow, reconnect_delay=reconnect_delay)
 
     @classmethod
-    def in_process(cls, service: Service, *, reconnect_delay: float = 0.5) -> SvcClient:
-        """Connect to ``service`` through an in-memory transport (tests and the conformance kit)."""
+    def from_info(
+        cls,
+        info: McpInfo,
+        *,
+        token_file: str | os.PathLike[str] | None = None,
+        connectors: Any = None,
+        reconnect_delay: float = 0.5,
+    ) -> SvcClient:
+        """Connect over HTTP to ``info.endpoint`` only (e.g. with an operator token: pass its ``token_file``).
+
+        The token comes from ``token_file`` or ``info.endpoint.token_file`` and must be private like the one
+        :meth:`from_command` uses. No endpoint, a service that is down or a loose/unreadable token file raise
+        :class:`Unavailable` on first use; this never runs ``mcp info`` and never spawns the stdio command.
+        ``connectors`` is for tests.
+        """
+        from cli_svckit._mcp.client import DEFAULT_CONNECTORS, Session
+
+        async def no_runner(argv: Sequence[str]) -> str:  # pragma: no cover - http_only never reads mcp info
+            raise Unavailable("from_info never runs mcp info")
+
+        flow = _Flow(
+            info.stdio,
+            no_runner,
+            connectors or DEFAULT_CONNECTORS,
+            info=info,
+            token_file=None if token_file is None else os.fspath(token_file),
+            http_only=True,
+        )
+        return cls(Session(flow.open), flow=flow, reconnect_delay=reconnect_delay)
+
+    @classmethod
+    def in_process(cls, service: Service, *, scope: Scope = "operator", reconnect_delay: float = 0.5) -> SvcClient:
+        """Connect to ``service`` through an in-memory transport (tests and the conformance kit).
+
+        ``scope`` is the scope every request runs as (default ``operator``: all domain tools visible).
+        """
         from cli_svckit._mcp.client import Session, memory_open
         from cli_svckit._mcp.server import build_server
+        from cli_svckit._mcp.tools import using_scope
 
+        with using_scope(scope):  # validates the scope early
+            pass
         server = build_server(service)
 
         async def opener(stack: AsyncExitStack, extensions: Sequence[Any]) -> Any:
             return await memory_open(stack, extensions, server=server)
 
         info = McpInfo("2026-07-28", "svc/1", service.service_state(), None, service.stdio)
-        return cls(Session(opener), in_process_info=info, reconnect_delay=reconnect_delay)
+        client = cls(Session(opener), in_process_info=info, reconnect_delay=reconnect_delay)
+        client._scope = scope
+        return client
 
     # --- plumbing -----------------------------------------------------------------------------------------------
 
@@ -204,6 +277,14 @@ class SvcClient:
     def fallback_reason(self) -> str | None:
         """Why HTTP was not used (stdio fallback), or ``None``."""
         return None if self._flow is None else self._flow.fallback_reason
+
+    def _scoped(self) -> AbstractContextManager[None]:
+        """Mark the requests made inside with this client's scope (in-process only; HTTP scope comes from the token)."""
+        if self._scope is None:
+            return nullcontext()
+        from cli_svckit._mcp.tools import using_scope
+
+        return using_scope(self._scope)
 
     def _listen(self, uris: Sequence[str]) -> Any:
         return self._session.listen_updates(uris)
@@ -261,7 +342,8 @@ class SvcClient:
     ) -> ActionResult | OpHandle:
         """Run ``action``; returns an :class:`OpHandle` when the service continues it in the background."""
         action = Action(action)
-        result = await self._session.call_tool(f"svc.{action.value}", dict(args or {}), on_progress)
+        with self._scoped():
+            result = await self._session.call_tool(f"svc.{action.value}", dict(args or {}), on_progress)
         body = result.structured_content
         if result.is_error:
             err = body.get("error") if isinstance(body, Mapping) else None
@@ -273,6 +355,61 @@ class SvcClient:
             raise ClientError(f"{action.value}: result has no structured content")
         if "op" in body:
             return _parse(lambda d: OpHandle.from_json(d, action), body)
+        return _parse(ActionResult.from_json, body)
+
+    # --- ToolClient -------------------------------------------------------------------------------------------------
+
+    async def _tools_page(self, cursor: str | None) -> Any:
+        """One ``tools/list`` page on the control connection, with the session's error mapping."""
+        from cli_svckit._mcp.client import trace_meta
+
+        session = self._session
+        conn = await session._get("control")
+        with self._scoped():
+            async with session._guard(conn):
+                return await conn.client.list_tools(cursor=cursor, meta=trace_meta())
+
+    async def list_tools(self) -> tuple[ToolInfo, ...]:
+        """The domain tools this connection may see (``svc.*`` lifecycle tools left out)."""
+        tools: list[ToolInfo] = []
+        cursor: str | None = None
+        while True:
+            result = await self._tools_page(cursor)
+            for tool in result.tools:
+                if tool.name.startswith(LIFECYCLE_PREFIX):
+                    continue
+                tools.append(_parse(ToolInfo.from_json, tool.model_dump(mode="json", by_alias=True, exclude_none=True)))
+            cursor = getattr(result, "next_cursor", None)
+            if not cursor:
+                return tuple(tools)
+
+    async def call_tool(
+        self,
+        name: str,
+        args: Mapping[str, JSON] | None = None,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> ActionResult | OpHandle:
+        """Run domain tool ``name``; returns an :class:`OpHandle` (follow it with :meth:`op`/:meth:`watch_op`) when
+        the tool continues in the background. Raises ActionError when it fails, NotFound for an unknown or hidden
+        tool and ValueError for a lifecycle ``svc.*`` tool (use :meth:`call`)."""
+        if name.startswith(LIFECYCLE_PREFIX):
+            raise ValueError(f"{name!r} is a lifecycle tool: use call()")
+        with self._scoped():
+            result = await self._session.call_tool(name, dict(args or {}), on_progress)
+        body = result.structured_content
+        if result.is_error:
+            err = body.get("error") if isinstance(body, Mapping) else None
+            if isinstance(err, Mapping):
+                raise _parse(ActionError.from_json, err)
+            text = next((getattr(c, "text", "") for c in result.content if getattr(c, "text", None)), "")
+            if text.startswith(UNKNOWN_TOOL):
+                raise NotFound(text)
+            raise ClientError(text or f"{name} failed")
+        if not isinstance(body, Mapping):
+            raise ClientError(f"{name}: result has no structured content")
+        if "op" in body:
+            return _parse(lambda d: OpHandle.from_json(d, tool=name), body)
         return _parse(ActionResult.from_json, body)
 
     async def op(self, handle: OpHandle) -> OpStatus:

@@ -98,7 +98,7 @@ def _http_client(endpoint: Any, token: str) -> tuple[Any, str]:
 async def _serve_local(service: Service) -> int:
     from cli_svckit._mcp.server import build_server
 
-    await build_server(service).run_stdio_async()
+    await build_server(service, domain_tools=False).run_stdio_async()  # the shim never serves domain tools
     return 0
 
 
