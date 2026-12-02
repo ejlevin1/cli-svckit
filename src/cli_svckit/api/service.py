@@ -22,7 +22,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
@@ -413,8 +413,10 @@ def _down() -> ServiceState:
 class Service:
     """Registrations of one service: actions, health, doctor, leases, subjects and live sources.
 
-    ``tool`` is the command name (``stdio`` is ``[tool, "svc", "mcp"]``); ``state_dir`` holds the endpoint token
-    file; ``state`` reports whether the service process runs (default: always down).
+    ``tool`` is the command name; ``state_dir`` holds the endpoint token file; ``state`` reports whether the service
+    process runs (default: always down). ``stdio`` is the argv that serves the profile over stdio, advertised by
+    ``mcp info``; it defaults to ``[tool, "svc", "mcp"]``. Pass an absolute argv (ending ``svc mcp``) when the tool
+    is not on PATH.
     """
 
     def __init__(
@@ -426,9 +428,16 @@ class Service:
         state_dir: Path | None = None,
         subjects: Iterable[SubjectPattern] = (),
         state: Callable[[], ServiceState] = _down,
+        stdio: Sequence[str] | None = None,
     ) -> None:
         if not tool:
             raise ValueError("tool must be a non-empty command name")
+        if stdio is None:
+            self.stdio: tuple[str, ...] = (tool, "svc", "mcp")
+        else:
+            if isinstance(stdio, str) or not stdio or not all(isinstance(a, str) and a for a in stdio):
+                raise ValueError("stdio must be a non-empty sequence of non-empty strings (an argv)")
+            self.stdio = tuple(stdio)
         self.tool = tool
         self.version = version
         self.title = title or tool

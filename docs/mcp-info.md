@@ -20,6 +20,15 @@ No connection data travels on the MCP wire. A tool answers `<tool> mcp info --js
 
 `endpoint` is `null` unless the service is running (its recorded pid is alive). Exactly one of `url` and `unixSocket`
 is normally set. `stdio` is the command that serves the profile on standard input and output.
+
+`stdio` defaults to `[tool, "svc", "mcp"]`. When the tool is not on `PATH`, pass an absolute argv; it must have at
+least three items and end with `svc`, `mcp`:
+
+```python
+Service("example-tool", version="1.0.0", stdio=["~/.local/example-tool/.venv/bin/example-tool", "svc", "mcp"])
+```
+
+`Service.stdio` is the validated tuple; `mcp info` and `SvcClient.in_process` advertise it.
 `make_cli(service)` adds the command; the document is the typed `McpInfo`.
 
 ## The endpoint
