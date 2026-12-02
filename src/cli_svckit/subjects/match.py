@@ -33,15 +33,15 @@ def match_subject(
     patterns: Iterable[SubjectPattern],
     attrs: Mapping[str, JSON] | None = None,
 ) -> bool:
-    """True when some pattern's glob matches the whole ``uri`` and all of its attribute filters equal ``attrs``.
+    """True when some pattern's glob matches the whole ``uri``.
 
-    Globs are ``fnmatch``-style and case-sensitive (``*`` ``?`` ``[seq]``; ``*`` also crosses ``/``). A pattern
-    without attribute filters ignores ``attrs``; a pattern with filters needs every key present and equal.
+    Globs are ``fnmatch``-style and case-sensitive (``*`` ``?`` ``[seq]``; ``*`` also crosses ``/``).
+    With ``attrs=None`` a pattern matches on its glob alone (attribute filters are skipped). With ``attrs`` given
+    (any mapping, ``{}`` included) a pattern with filters also needs every filter key present and equal in ``attrs``.
     """
-    given = attrs or {}
     for pattern in patterns:
         if not fnmatch.fnmatchcase(uri, pattern.glob):
             continue
-        if all(k in given and given[k] == v for k, v in pattern.attrs.items()):
+        if attrs is None or all(k in attrs and attrs[k] == v for k, v in pattern.attrs.items()):
             return True
     return False
