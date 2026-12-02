@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -19,7 +20,8 @@ PROVIDER = EXAMPLES / "example_provider.py"
 def test_example_service_passes_the_kit(tmp_path: Path) -> None:
     from example_provider import build_service
 
-    report = check_service(build_service(state_dir=tmp_path / "state"))
+    # up=False: the kit runs start/stop; never open a real endpoint (sockets) in the default suite.
+    report = check_service(build_service(state_dir=tmp_path / "state", up=False))
     assert report.ok, report.render()
 
 
@@ -78,7 +80,9 @@ def test_cli_health_and_info(state_dir: Path) -> None:
     health = subprocess.run(
         [*provider(state_dir), "svc", "health", "--json"], capture_output=True, text=True, timeout=60
     )
-    assert health.stdout.strip().startswith("{")
+    envelope = json.loads(health.stdout)
+    assert health.returncode == 1 and envelope["ok"] is True
+    assert envelope["result"]["status"] == "fail" and envelope["result"]["live"] is False
 
 
 @pytest.mark.integration

@@ -19,8 +19,7 @@ from urllib.parse import quote
 from cli_svckit.api.client import NotFound, ServiceClient
 from cli_svckit.api.types import Content
 from cli_svckit.consumer import SvcClient
-from cli_svckit.fanout import Relay
-from cli_svckit.fanout.relay import encode_sse
+from cli_svckit.fanout import Relay, encode_sse
 from cli_svckit.subjects import RenderKind, render_decision
 
 SUBJECT = "example-app://workspace-1/main"
@@ -29,7 +28,9 @@ _T = TypeVar("_T")
 
 
 async def _per_subject(call: Callable[[str], Awaitable[_T]], subject: str) -> _T:
-    """Call ``call(subject)``; when the client passes the subject through unescaped (builds before the client
+    """Temporary workaround (drop once the client encodes subjects).
+
+    Call ``call(subject)``; when the client passes the subject through unescaped (builds before the client
     percent-encodes it) and the service answers NotFound, retry with the escaped form the resource URIs use."""
     try:
         return await call(subject)
@@ -45,9 +46,17 @@ async def _read(client: ServiceClient, subject: str, name: str) -> Content:
 
 
 async def run(
-    client: ServiceClient, *, subject: str = SUBJECT, source: str = SOURCE, limit: int = 8, out: TextIO | None = None
+    client: ServiceClient,
+    *,
+    subject: str = SUBJECT,
+    source: str = SOURCE,
+    limit: int = 8,
+    timeout: float = 10.0,
+    out: TextIO | None = None,
 ) -> int:
-    """Print ``== health ==``, ``== index ==``, ``== resources ==`` and ``== job ==`` (``limit`` frames)."""
+    """Print the health, index, resources and job sections.
+
+    The job follow stops after ``limit`` frames or ``timeout`` seconds: a live source need not end."""
     out = out or sys.stdout
 
     def say(line: str = "") -> None:
@@ -82,7 +91,7 @@ async def run(
     shown = 0
     relay = Relay(client, replay=0, grace=0.0)
     try:
-        async with relay.subscribe(source) as sub:
+        async with asyncio.timeout(timeout), relay.subscribe(source) as sub:
             async for event in sub:
                 for line in encode_sse(event).decode().strip().splitlines():
                     say(line)
@@ -90,6 +99,8 @@ async def run(
                 shown += 1
                 if shown >= limit:
                     break
+    except TimeoutError:
+        say(f"(stopped after {timeout:g}s with {shown} frames)")
     finally:
         await relay.aclose()
     return 0
