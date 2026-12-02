@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/op.v1.json",
+  "title": "op.v1",
+  "description": "Status of a long-running operation; `$defs/handle` is the result of an action that returns a handle.",
+  "type": "object",
+  "properties": {
+    "op": {
+      "$ref": "#/$defs/op_ref"
+    },
+    "action": {
+      "enum": [
+        "install",
+        "uninstall",
+        "start",
+        "stop",
+        "restart",
+        "prepare",
+        "complete",
+        "doctor"
+      ]
+    },
+    "state": {
+      "enum": [
+        "working",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "progress": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "message": {
+      "type": "string"
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/result"
+        }
+      ]
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ]
+    }
+  },
+  "required": [
+    "op",
+    "action",
+    "state"
+  ],
+  "$defs": {
+    "op_ref": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^svc://ops/.+$"
+        }
+      },
+      "required": [
+        "id",
+        "uri"
+      ]
+    },
+    "handle": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/op_ref"
+        }
+      },
+      "required": [
+        "op"
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "data": {
+          "type": "object"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "unsupported",
+            "invalid",
+            "forbidden",
+            "requires_root",
+            "timeout",
+            "internal",
+            "incompatible"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "retry_after_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "op": {
+        "id": "op-20261201T120000-ab12",
+        "uri": "svc://ops/op-20261201T120000-ab12"
+      },
+      "action": "restart",
+      "state": "working",
+      "progress": 0.5,
+      "message": "stopping",
+      "result": null,
+      "error": null
+    },
+    {
+      "op": {
+        "id": "op-20261201T120000-ab12",
+        "uri": "svc://ops/op-20261201T120000-ab12"
+      },
+      "action": "stop",
+      "state": "failed",
+      "progress": null,
+      "message": "timed out",
+      "result": null,
+      "error": {
+        "code": "timeout",
+        "message": "timed out",
+        "retry_after_s": 5
+      }
+    }
+  ]
+}

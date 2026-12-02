@@ -18,9 +18,13 @@ classifiers = [
   "Topic :: System :: Systems Administration",
   "Typing :: Typed",
 ]
-dependencies = []
+dependencies = [
+  "mcp>=2.3,<3",
+  "typer>=0.12",
+]
 
 [project.optional-dependencies]
+# Kept as aliases for 0.1.x installs: typer is a core dependency now; rich stays optional.
 typer = ["typer>=0.12", "rich>=13"]
 rich = ["rich>=13"]
 
@@ -36,6 +40,8 @@ dev = [
   "griffe>=1.5",
   "hypothesis>=6.100",
   "hypothesis-jsonschema>=0.23",
+  "pytest-asyncio>=0.24",
+  "mypy>=1.13",
 ]
 
 [build-system]
@@ -54,4 +60,25 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-p no:cacheprovider"
+addopts = "-p no:cacheprovider -m \"not integration\""
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "integration: real stdio/HTTP processes or sockets (opt-in: `pytest -m integration`)",
+]
+
+[tool.mypy]
+# Strict for the public typed packages (api, consumer, fanout, live, subjects, conformance); tests/api/test_api_guard.py
+# runs it over the ones that exist.
+python_version = "3.11"
+strict = true
+
+[[tool.mypy.overrides]]
+# The MCP SDK is private plumbing (cli_svckit._mcp); skip analysing it so strict checks of the public API stay fast.
+module = ["mcp", "mcp.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["cli_svckit._mcp", "cli_svckit._mcp.*"]
+follow_imports = "silent"

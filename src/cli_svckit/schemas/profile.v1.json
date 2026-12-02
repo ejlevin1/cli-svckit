@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/profile.v1.json",
+  "title": "profile.v1",
+  "description": "Settings of the svc/1 profile a server advertises.",
+  "type": "object",
+  "properties": {
+    "revision": {
+      "const": "1"
+    },
+    "profile": {
+      "const": "svc/1"
+    },
+    "mcp": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1
+    },
+    "service_state": {
+      "type": "object",
+      "properties": {
+        "up": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      },
+      "required": [
+        "up",
+        "pid"
+      ]
+    },
+    "subjects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "glob": {
+            "type": "string",
+            "minLength": 1
+          },
+          "attrs": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "glob",
+          "attrs"
+        ]
+      }
+    },
+    "health_schema": {
+      "const": "health.v1"
+    },
+    "live": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "revision",
+    "profile",
+    "mcp",
+    "tool",
+    "service_state",
+    "subjects",
+    "health_schema",
+    "live"
+  ],
+  "examples": [
+    {
+      "revision": "1",
+      "profile": "svc/1",
+      "mcp": "2026-07-28",
+      "tool": "example-tool",
+      "service_state": {
+        "up": true,
+        "pid": 4242
+      },
+      "subjects": [
+        {
+          "glob": "job/*",
+          "attrs": {
+            "kind": "job"
+          }
+        }
+      ],
+      "health_schema": "health.v1",
+      "live": {}
+    }
+  ]
+}

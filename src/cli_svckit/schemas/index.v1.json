@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/index.v1.json",
+  "title": "index.v1",
+  "description": "What a service offers for one subject: resources to read and live sources.",
+  "type": "object",
+  "properties": {
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/resource"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    }
+  },
+  "required": [
+    "subject",
+    "resources",
+    "sources"
+  ],
+  "$defs": {
+    "resource": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "order": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sensitivity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "audience": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "name",
+        "title",
+        "mime"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "active": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "frames",
+        "active"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "subject": "job/build-1",
+      "resources": [
+        {
+          "name": "log",
+          "title": "Build log",
+          "mime": "text/plain",
+          "description": "",
+          "order": 1,
+          "icon": null,
+          "sensitivity": null,
+          "audience": [
+            "user"
+          ],
+          "priority": 0.5
+        }
+      ],
+      "sources": [
+        {
+          "id": "build-1",
+          "title": "Build progress",
+          "frames": [
+            "status",
+            "progress"
+          ],
+          "active": true
+        }
+      ]
+    }
+  ]
+}

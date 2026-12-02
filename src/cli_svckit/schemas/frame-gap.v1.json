@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ejlevin1/cli-svckit/schemas/frame-gap.v1.json",
+  "title": "frame-gap.v1",
+  "description": "A live `gap` frame: frames were lost (reader too slow or resume point evicted).",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "gap"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "type": "number",
+      "minimum": 0
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dropped"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "time",
+    "data"
+  ],
+  "examples": [
+    {
+      "type": "gap",
+      "id": "4",
+      "time": 1795000003.0,
+      "data": {
+        "dropped": 12,
+        "reason": "buffer full"
+      }
+    }
+  ]
+}
