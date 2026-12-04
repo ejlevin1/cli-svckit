@@ -68,3 +68,44 @@ async def test_terminated_ends_stream(runtime: EventsRuntime) -> None:
         await runtime.close_type("t.a")
         await asyncio.wait_for(task, 2)
         assert [o.data for o in got] == [1]
+
+
+async def test_stream_stamps_the_request_envelope(runtime: EventsRuntime) -> None:
+    """Regression (#6): a 2026-07-28 server rejects events/* without the _meta envelope."""
+    from events_helpers import ENVELOPE_KEYS, enforce_envelope
+
+    runtime.register_type("t.a")
+    async with mcp_pair(runtime) as p:
+        seen: list[tuple[str, dict[str, object] | None]] = []
+        enforce_envelope(p.client.session, seen)
+        assert [t.name for t in await p.events.list_types()] == ["t.a"]
+        it = p.events.stream("t.a", {}).__aiter__()
+        first = asyncio.ensure_future(_next(it))
+        await settle()
+        runtime.publish("t.a", {"n": 1}, key="{}")
+        assert (await first).data == {"n": 1}
+        await it.aclose()  # type: ignore[attr-defined]
+        params = next(prm for m, prm in seen if m == "events/stream")
+        meta = params["_meta"]  # type: ignore[index]
+        assert all(k in meta for k in ENVELOPE_KEYS)
+        assert "io.modelcontextprotocol/clientInfo" in meta
+        assert isinstance(meta["io.modelcontextprotocol/subscriptionId"], str)
+        assert params["name"] == "t.a"  # type: ignore[index]
+
+
+async def test_older_protocol_leaves_params_meta_alone(runtime: EventsRuntime) -> None:
+    """Pre-2026 sessions stamp headers only: the request keeps just the subscription key."""
+    runtime.register_type("t.a")
+    async with mcp_pair(runtime) as p:
+        session = p.client.session
+        session._stamp = lambda data, opts: opts.setdefault("headers", {})  # handshake-era stamp
+        seen: list[tuple[str, dict[str, object] | None]] = []
+        orig = session._dispatcher.send_raw_request
+
+        async def spy(method: str, params: dict[str, object] | None, opts: object) -> object:
+            seen.append((method, params))
+            return await orig(method, params, opts)
+
+        session._dispatcher.send_raw_request = spy
+        await p.events.list_types()
+        assert seen == [("events/list", {})]
