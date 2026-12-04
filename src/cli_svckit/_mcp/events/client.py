@@ -133,10 +133,19 @@ class McpEventsClient:
         self._ext = extension
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        from mcp.shared.dispatcher import CallOptions
         from mcp.shared.exceptions import MCPError
 
+        # `send_raw_request` is the dispatcher's raw channel: unlike
+        # `ClientSession.send_request` it stamps neither the per-request `_meta`
+        # envelope nor the `Mcp-Protocol-Version` / `Mcp-Method` headers. A
+        # 2026-07-28 provider rejects any request without the envelope (-32602),
+        # so run the session's own stamp over this request first. The stamp merges
+        # into `params["_meta"]`, which keeps the subscription id `stream()` set.
+        opts: CallOptions = {}
+        self._session._stamp({"method": method, "params": params}, opts)
         try:
-            return await self._session._dispatcher.send_raw_request(method, params, None)  # type: ignore[no-any-return]
+            return await self._session._dispatcher.send_raw_request(method, params, opts)  # type: ignore[no-any-return]
         except MCPError as exc:
             if exc.code == -32000 or "closed" in str(exc).lower():
                 raise Disconnected(str(exc)) from exc

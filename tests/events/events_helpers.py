@@ -52,15 +52,19 @@ async def settle(n: int = 40) -> None:
 
 
 @asynccontextmanager
-async def mcp_pair(runtime: EventsRuntime) -> AsyncIterator[SimpleNamespace]:
-    """Real SDK server + client over the in-memory transport, with the events extension on both sides."""
+async def mcp_pair(runtime: EventsRuntime, *, mode: str = "auto") -> AsyncIterator[SimpleNamespace]:
+    """Real SDK server + client over the in-memory transport, with the events extension on both sides.
+
+    ``mode`` is the client's protocol mode: ``"auto"`` (the default) or a modern revision such as
+    ``"2026-07-28"``, which makes the server enforce the per-request ``_meta`` envelope.
+    """
     from mcp.client.client import Client
     from mcp.server.mcpserver import MCPServer
 
     server = MCPServer("events-test")
     server._apply_extension(build_extension(runtime))
     ext = EventsClientExtension()
-    async with Client(server, extensions=[ext.as_sdk_extension()]) as client:
+    async with Client(server, mode=mode, extensions=[ext.as_sdk_extension()]) as client:
         yield SimpleNamespace(client=client, events=McpEventsClient(client.session, ext), ext=ext)
 
 
