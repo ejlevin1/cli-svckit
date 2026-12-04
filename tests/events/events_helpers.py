@@ -125,3 +125,28 @@ class RuntimeClient:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+
+ENVELOPE_KEYS = (
+    "io.modelcontextprotocol/protocolVersion",
+    "io.modelcontextprotocol/clientCapabilities",
+)
+
+
+def enforce_envelope(session: Any, seen: list[tuple[str, dict[str, Any] | None]]) -> None:
+    """Make ``session`` behave like a 2026-07-28 server: events/* without the ``_meta`` envelope is -32602."""
+    from mcp.shared.exceptions import MCPError
+
+    dispatcher = session._dispatcher
+    orig = dispatcher.send_raw_request
+
+    async def checked(method: str, params: dict[str, Any] | None, opts: Any) -> Any:
+        seen.append((method, params))
+        if method.startswith("events/"):
+            meta = (params or {}).get("_meta") or {}
+            missing = [k for k in ENVELOPE_KEYS if k not in meta]
+            if missing:
+                raise MCPError(-32602, "params._meta is missing the required envelope key(s): " + ", ".join(missing))
+        return await orig(method, params, opts)
+
+    dispatcher.send_raw_request = checked
