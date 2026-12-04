@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+- `events/stream` (and every `events/*` request) now carries the MCP per-request `_meta` envelope, so an MCP
+  2026-07-28 server no longer rejects it with -32602 (#6).
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

@@ -135,8 +135,15 @@ class McpEventsClient:
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         from mcp.shared.exceptions import MCPError
 
+        # Run the session's own request stamp (the per-request ``_meta`` envelope on 2026-07-28, protocol headers
+        # on older revisions) before the raw send; the stamp merges into an existing ``_meta`` (subscription key).
+        data: dict[str, Any] = {"method": method, "params": params}
+        opts: dict[str, Any] = {}
+        self._session._stamp(data, opts)
         try:
-            return await self._session._dispatcher.send_raw_request(method, params, None)  # type: ignore[no-any-return]
+            return await self._session._dispatcher.send_raw_request(  # type: ignore[no-any-return]
+                method, data.get("params"), opts or None
+            )
         except MCPError as exc:
             if exc.code == -32000 or "closed" in str(exc).lower():
                 raise Disconnected(str(exc)) from exc
