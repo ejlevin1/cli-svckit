@@ -8,7 +8,6 @@ import os
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import quote
 
@@ -32,6 +31,7 @@ from cli_svckit.api.types import (
     ToolInfo,
 )
 from cli_svckit.consumer.subscriptions import SubscriptionManager
+from cli_svckit.live.cloudevents import from_cloudevent
 
 if TYPE_CHECKING:
     from cli_svckit.api.service import Service
@@ -73,19 +73,14 @@ def private_file_problem(path: str, *, what: str) -> str | None:
 def _frame_from_cloudevent(ce: Any) -> Frame:
     if not isinstance(ce, Mapping):
         raise ClientError("live event: expected an object")
-    doc: Any = ce.get("data") if "specversion" in ce else ce
-    if not isinstance(doc, Mapping):
-        raise ClientError("live event: missing frame")
-    doc = dict(doc)
-    doc.setdefault("type", ce.get("type", "event"))
-    frame = Frame.from_json(doc)
-    if frame.time is None and isinstance(ce.get("time"), str):
+    if "specversion" in ce:
         try:
-            when = datetime.fromisoformat(str(ce["time"]).replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            when = None
-        frame = Frame(frame.type, frame.data, when, frame.id or (str(ce["id"]) if ce.get("id") else None))
-    return frame
+            return from_cloudevent(dict(ce))[1]
+        except ValueError as exc:
+            raise ClientError(f"live event: {exc}") from exc
+    doc = dict(ce)
+    doc.setdefault("type", "event")
+    return Frame.from_json(doc)
 
 
 class _Flow:
