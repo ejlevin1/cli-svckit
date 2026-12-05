@@ -59,7 +59,9 @@ async def test_consumer_in_process_prints_sections(tmp_path: Path) -> None:
     assert "summary.md: markdown" in text
     assert "failures.csv: csv_table" in text
     assert "chart.png: image" in text
-    assert "live.status" in text and "live.message" in text
+    # The SSE `event:` line is the frame type; the CloudEvents `live.` type prefix is decoded away (#8).
+    assert "event: status\n" in text and "event: message\n" in text
+    assert "event: live." not in text
 
 
 def provider(state_dir: Path) -> list[str]:
