@@ -630,22 +630,49 @@ class Frame:
 
 
 @dataclass(frozen=True)
+class SourceStatus:
+    """The newest ``status`` frame of a source: ``state`` plus optional ``text`` and ``time`` (epoch seconds)."""
+
+    state: str
+    text: str | None = None
+    time: float | None = None
+
+    def to_json(self) -> dict[str, JSON]:
+        """Return ``{"state", "text", "time"}``."""
+        return {"state": self.state, "text": self.text, "time": self.time}
+
+    @classmethod
+    def from_json(cls, doc: Any) -> SourceStatus:
+        """Read a source status."""
+        d = _obj(doc, "source.status")
+        return cls(
+            state=_str(d, "state", "source.status"),
+            text=_opt_str(d, "text", "source.status"),
+            time=_opt_num(d, "time", "source.status"),
+        )
+
+
+@dataclass(frozen=True)
 class SourceInfo:
-    """A live source of a subject: which frame types it emits and whether it is active."""
+    """A live source of a subject: which frame types it emits, whether it is active and its last status."""
 
     id: str
     title: str
     frames: tuple[FrameType | str, ...]
     active: bool
+    status: SourceStatus | None = None
 
     def to_json(self) -> dict[str, JSON]:
-        """Return the source entry of ``index.v1``."""
-        return {
+        """Return the source entry of ``index.v1`` (``status`` only when known)."""
+        doc: dict[str, JSON] = {
             "id": self.id,
             "title": self.title,
             "frames": [f.value if isinstance(f, FrameType) else f for f in self.frames],
             "active": self.active,
         }
+        if self.status is not None:
+            doc["status"] = self.status.to_json()
+        return doc
 
     @classmethod
     def from_json(cls, doc: Any) -> SourceInfo:
@@ -659,6 +686,7 @@ class SourceInfo:
             title=_str(d, "title", "source", ""),
             frames=tuple(FrameType(f) if f in FrameType._value2member_map_ else f for f in frames),
             active=_bool(d, "active", "source"),
+            status=None if d.get("status") is None else SourceStatus.from_json(d["status"]),
         )
 
 
