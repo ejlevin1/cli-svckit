@@ -42,8 +42,19 @@ sources.
 }
 ```
 
+A source entry may carry `"status": {"state": "waiting", "text": null, "time": 1795000000.0}`: the newest `status`
+frame of the source (`SourceInfo.status`, redacted like frames). The key is optional; 0.3 parsers ignore it.
+
 `<tool>://subject/{subject}/{name}` reads one resource. See [resources.md](resources.md). A subject or name that does
 not exist is an invalid-params error (`-32602`).
+
+## Watching a subject
+
+`client.watch_subject(subject)` yields `SubjectUpdate(kind, name, rev)` signals, never payloads: refetch with
+`index` or `read`. `index` is yielded once when the watch is established and again after every reconnect (updates
+are not replayed); `resource` follows `Service.notify_updated(subject, name)`; `sources` follows a live source being
+added, ended or pruned (the library calls `notify_updated` for the source's subjects itself). `rev` counts the
+updates of one watch.
 
 ## Several providers
 
@@ -60,3 +71,7 @@ def make_router(alice: ServiceClient, bob: ServiceClient) -> SubjectRouter:
         "bob": Provider(bob, [SubjectPattern("example://sessions/*")], ttl_ms=0),
     })
 ```
+
+`SubjectRouter.watch(subject, kind=None)` merges `watch_subject` of every matching provider into
+`RoutedUpdate(provider, update)` items (only `kind` when given). A provider whose watch fails ends only its own
+stream.

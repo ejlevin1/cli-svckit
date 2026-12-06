@@ -5,6 +5,7 @@ provider and are skipped for a real process."""
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -18,18 +19,20 @@ FRAME_EVENT = "svckit.live.frame"
 class Reader:
     """Collects the :class:`LiveEvent`s of one ``client.live`` stream in a task."""
 
-    def __init__(self, t: Target, source: str, resume: ResumeToken | None = None) -> None:
+    def __init__(
+        self, t: Target, source: str, resume: ResumeToken | None = None, extra: dict[str, Any] | None = None
+    ) -> None:
         self.events: list[LiveEvent] = []
         self.done = False
-        self._task = asyncio.ensure_future(self._run(t, source, resume))
+        self._task = asyncio.ensure_future(self._run(t, source, resume, extra or {}))
 
-    async def _run(self, t: Target, source: str, resume: ResumeToken | None) -> None:
+    async def _run(self, t: Target, source: str, resume: ResumeToken | None, extra: dict[str, Any]) -> None:
         try:
             from cli_svckit._mcp.events import EventStream
 
             # the kit decodes frames itself (cloudevents -> Frame) so that it measures the provider, not a client
             events = await t.client._session.live_events()
-            stream = EventStream(events, FRAME_EVENT, {"source": source}, cursor=resume)
+            stream = EventStream(events, FRAME_EVENT, {"source": source, **extra}, cursor=resume)
             async for occ in stream:
                 _, frame = live.from_cloudevent(occ.data)
                 self.events.append(LiveEvent(source, frame, ResumeToken(occ.cursor), occ.truncated))
@@ -314,9 +317,48 @@ async def events_terminated(t: Target) -> str | None:
         await r.close()
 
 
+async def live_replay_buffer(t: Target) -> str | None:
+    """``replay: "buffer"`` delivers the frames emitted before the subscription, in order, then follows live."""
+
+    async def body(src: str) -> str | None:
+        for i in range(3):
+            t.emit(live.event("early", i), src)
+        r = Reader(t, src, extra={"replay": "buffer", "replay_id": uuid.uuid4().hex})
+        try:
+            await r.until(lambda: len(r.named("early")) >= 3, t.options.timeout_s, "replayed frames")
+            t.emit(live.event("late", 0), src)
+            await r.until(lambda: len(r.named("late")) >= 1, t.options.timeout_s, "live frame after replay")
+            seen = [(_body(e)["name"], _body(e).get("data")) for e in r.events if e.frame.type == "event"]
+            tail = [x for x in seen if x[0] in ("early", "late")]
+            expect(tail[-4:] == [("early", 0), ("early", 1), ("early", 2), ("late", 0)], f"replay order {tail[-4:]}")
+            expect(len(r.named("early")) == 3, "a replayed frame was delivered twice")
+            return "buffer replayed, then live"
+        finally:
+            await r.close()
+
+    return await _with_source(t, body)
+
+
+async def subjects_source_status(t: Target) -> str | None:
+    """The subject index carries the source's newest ``status`` frame as ``SourceInfo.status``."""
+
+    async def body(src: str) -> str | None:
+        subject = await t.sample_subject()
+        state = f"probe-{uuid.uuid4().hex[:6]}"
+        t.emit(live.status(state, "conformance"), src)
+        info = next((s for s in (await t.index(subject)).sources if s.id == src), None)
+        expect(info is not None, f"source {src!r} missing from the index")
+        assert info is not None
+        expect(info.status is not None and info.status.state == state, f"index status {info.status!r}, want {state!r}")
+        return f"status {state}"
+
+    return await _with_source(t, body)
+
+
 EVENTS_CHECKS: CheckList = [  # order matters: terminated ends a source; the flood checks leave a backlog
     ("events.list", events_list),
     ("events.stream", events_stream),
+    ("live.replay-buffer", live_replay_buffer),  # early: later checks leave a backlog the replay would drain slowly
     ("events.ordering", events_ordering),
     ("events.resume", events_resume),
     ("events.heartbeat", events_heartbeat),
@@ -326,4 +368,5 @@ EVENTS_CHECKS: CheckList = [  # order matters: terminated ends a source; the flo
     ("events.rate-caps", events_rate_caps),
     ("events.control-latency", events_control_latency),
     ("events.truncated-gap", events_truncated_gap),
+    ("subjects.source-status", subjects_source_status),
 ]

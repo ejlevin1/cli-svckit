@@ -28,6 +28,11 @@ Compatibility guarantees for the contract, lease format and Python API: [docs/co
   runner with exit codes.
 - **rc-file install** (`cli_svckit.rcfile`, `cli_svckit.receipts`): one marked line in a shell rc file or a
   symlink on `PATH`; removal backs up first and refuses if the line was edited.
+- **Live replay and watching** (svc/1 consumer): `SvcClient.live(source, replay="buffer")` delivers buffered frames
+  first, `fanout.Relay(upstream_replay="buffer")` does the same for a relayed upstream, `SourceInfo.status` shows a
+  source's last status in the index, and `SvcClient.watch_subject` / `fanout.SubjectRouter.watch` yield
+  `SubjectUpdate` signals (refetch with `read`/`index`). See [docs/live.md](docs/live.md) and
+  [docs/subjects.md](docs/subjects.md).
 - **Testing helpers** (`cli_svckit.testing`): `FakeParticipant`, `temp_lease_dir`, `assert_conforms`.
 
 ## Not yet
