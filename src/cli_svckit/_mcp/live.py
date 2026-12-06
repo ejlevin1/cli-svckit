@@ -68,7 +68,13 @@ def frame_key(args: dict[str, Any]) -> str:
         raise EventsError("svckit.live.frame needs a 'source' string")
     if frames is not None and (not isinstance(frames, list) or not all(isinstance(f, str) for f in frames)):
         raise EventsError("'frames' must be an array of strings")
-    return canonical_key({"source": source, "frames": sorted(set(frames or []))})
+    replay = args.get("replay")
+    if replay not in (None, "none", "buffer"):
+        raise EventsError("'replay' must be 'none' or 'buffer'")
+    key: dict[str, Any] = {"source": source, "frames": sorted(set(frames or []))}
+    if replay == "buffer":
+        key["replay"] = "buffer"  # a replaying subscriber must not share a feed with a "now" subscriber
+    return canonical_key(key)
 
 
 def sources_key(args: dict[str, Any]) -> str:
@@ -82,7 +88,15 @@ def sources_key(args: dict[str, Any]) -> str:
 class _Feed:
     """One (source, frame filter): listens to the source, schedules frames, publishes occurrences."""
 
-    def __init__(self, live: _Live, key: str, source: Source, frames: frozenset[str], traceparent: str | None) -> None:
+    def __init__(
+        self,
+        live: _Live,
+        key: str,
+        source: Source,
+        frames: frozenset[str],
+        traceparent: str | None,
+        replay: bool = False,
+    ) -> None:
         self.live = live
         self.key = key
         self.source = source
@@ -93,9 +107,35 @@ class _Feed:
         self.gaps = 0
         self._dirty = False
         self._mark_truncated = False
-        self._replay(live.last_ids.get(key), key in live.last_ids)
+        self._pending: list[Frame | None] | None = None
+        self._seen: set[str] = set()
+        resumed = key in live.last_ids
+        self._replay(live.last_ids.get(key), resumed)
         self.task = self.loop.create_task(self.scheduler.run(self._write, sleep=live.sleep))
-        self.detach = source.add_listener(self._on_frame)
+        if replay and not resumed:
+            self._attach_with_buffer()
+        else:
+            self.detach = source.add_listener(self._on_frame)
+
+    def _attach_with_buffer(self) -> None:
+        """Replay the source buffer, then follow: attach first, then snapshot, and drop doubles by frame id.
+
+        Frames emitted from other threads reach ``_accept`` through the loop (after this method returns), so every
+        frame is either in the snapshot, or delivered once by the listener, or both (the double is skipped).
+        """
+        self._pending = []
+        self.detach = self.source.add_listener(self._on_frame)
+        frames, lost = self.source.frames_after(None)
+        if lost:
+            self._mark_truncated = True
+            self.scheduler.put(gap(0, "frames dropped before the replay", time=self.live.wall()))
+        for frame in frames:
+            if frame.id is not None:
+                self._seen.add(str(frame.id))
+            self._deliver(frame)
+        pending, self._pending = self._pending, None
+        for frame in pending:
+            self._accept(frame)
 
     def _replay(self, last_id: str | None, resumed: bool) -> None:
         """After a gap with no subscriber: replay what the source buffered since the last published frame."""
@@ -125,6 +165,15 @@ class _Feed:
             self.loop.call_soon_threadsafe(self._accept, frame)
 
     def _accept(self, frame: Frame | None) -> None:
+        if self._pending is not None:
+            self._pending.append(frame)
+            return
+        if frame is not None and self._seen and frame.id is not None and str(frame.id) in self._seen:
+            self._seen.discard(str(frame.id))
+            return
+        self._deliver(frame)
+
+    def _deliver(self, frame: Frame | None) -> None:
         if frame is None:
             frame = status("ended", id="end", time=self.live.wall())
             self.loop.call_soon(self.live.refresh)  # the sources event of subscribed subjects reports active=false
@@ -199,7 +248,14 @@ class _Live:
         from cli_svckit._mcp.server import current_trace
 
         trace = current_trace()
-        feed = _Feed(self, key, source, frozenset(args.get("frames") or ()), trace.traceparent if trace else None)
+        feed = _Feed(
+            self,
+            key,
+            source,
+            frozenset(args.get("frames") or ()),
+            trace.traceparent if trace else None,
+            replay=args.get("replay") == "buffer",
+        )
         self.feeds[key] = feed
 
     def frame_on_last(self, key: str, args: dict[str, Any]) -> None:

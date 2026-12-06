@@ -8,6 +8,7 @@ import json
 from collections import deque
 from collections.abc import AsyncIterator
 from types import TracebackType
+from typing import Any, Literal, cast
 
 from cli_svckit.api.client import ServiceClient, Unavailable
 from cli_svckit.api.types import Frame, FrameType, LiveEvent, ResumeToken
@@ -105,7 +106,8 @@ class Relay:
     """Fan one upstream ``client.live(source)`` out to any number of subscribers.
 
     Late joiners get the last ``replay`` events, then live ones. The upstream starts with the first subscriber and
-    is closed ``grace`` seconds (of ``clock``) after the last one leaves.
+    is closed ``grace`` seconds (of ``clock``) after the last one leaves. With ``upstream_replay="buffer"`` a new
+    upstream (no resume cursor) starts with the provider's buffered frames instead of "now".
     """
 
     def __init__(
@@ -118,11 +120,13 @@ class Relay:
         max_sources: int = 64,
         max_subscribers: int = 1024,
         clock: Clock | None = None,
+        upstream_replay: Literal["none", "buffer"] = "none",
     ) -> None:
         if replay < 0 or queue_size < 1:
             raise ValueError("replay must be >= 0 and queue_size >= 1")
         self._client = client
         self._replay = replay
+        self._upstream_replay = upstream_replay
         self._queue_size = queue_size
         self._grace = grace
         self._max_sources = max_sources
@@ -182,7 +186,11 @@ class Relay:
         return sub
 
     async def _pump(self, source: str, state: _Source, resume: ResumeToken | None) -> None:
-        stream = self._client.live(source, resume=resume)
+        if self._upstream_replay == "buffer" and resume is None:
+            # only a fresh upstream asks for the provider buffer; a resumed one continues from its cursor
+            stream = cast(Any, self._client).live(source, resume=resume, replay="buffer")
+        else:
+            stream = self._client.live(source, resume=resume)
         try:
             async for ev in stream:
                 state.buffer.append(ev)

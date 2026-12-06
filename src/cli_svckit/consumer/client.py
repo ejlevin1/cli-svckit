@@ -8,7 +8,7 @@ import os
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from urllib.parse import quote
 
 from cli_svckit.api.client import ClientError, NotFound, ProgressCallback, Unavailable
@@ -449,8 +449,15 @@ class SvcClient:
         finally:
             await gen.aclose()
 
-    async def live(self, source: str, *, resume: ResumeToken | None = None) -> AsyncIterator[LiveEvent]:
-        """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor)."""
+    async def live(
+        self, source: str, *, resume: ResumeToken | None = None, replay: Literal["none", "buffer"] = "none"
+    ) -> AsyncIterator[LiveEvent]:
+        """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor).
+
+        ``replay="buffer"`` (without ``resume``) first delivers the frames the provider still buffers (a ``gap``
+        first when older ones were dropped), then follows live, with no loss or duplicate. A server that does not
+        know the option behaves as ``"none"``.
+        """
         from cli_svckit._mcp.events import Disconnected, EventStream, Occurrence
 
         session = self._session
@@ -472,7 +479,10 @@ class SvcClient:
                     await session.drop_live()
                     raise
 
-        stream = EventStream(Pooled(), LIVE_EVENT, {"source": source}, cursor=resume)  # type: ignore[arg-type]
+        args: dict[str, Any] = {"source": source}
+        if replay == "buffer":
+            args["replay"] = "buffer"
+        stream = EventStream(Pooled(), LIVE_EVENT, args, cursor=resume)  # type: ignore[arg-type]
         occ: Occurrence
         async for occ in stream:
             yield LiveEvent(source, _frame_from_cloudevent(occ.data), ResumeToken(occ.cursor), occ.truncated)

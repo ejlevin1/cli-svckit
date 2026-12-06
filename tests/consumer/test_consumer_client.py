@@ -159,3 +159,20 @@ def test_transport_errors_map_to_unavailable() -> None:
     assert isinstance(translate(MCPError(-32602, "no such resource")), NotFound)
     assert type(translate(MCPError(-32603, "boom"))) is ClientError
     assert translate(ValueError("x")) is None
+
+
+async def test_live_replay_buffer_delivers_status_emitted_before_subscribe() -> None:
+    from cli_svckit import live
+    from cli_svckit.api.service import Service
+
+    service = Service("example-tool", version="1.0.0")
+    src = service.source("build", title="Build", frames=["status", "log"])
+    src.emit(live.status("waiting"))
+    c = SvcClient.in_process(service, reconnect_delay=0.0)
+    try:
+        stream = c.live("build", replay="buffer")
+        first = await _next(stream.__aiter__())
+        assert first.frame.data["state"] == "waiting"
+        await stream.aclose()  # type: ignore[attr-defined]
+    finally:
+        await c.aclose()
