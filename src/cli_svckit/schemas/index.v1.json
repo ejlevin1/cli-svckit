@@ -102,6 +102,33 @@
         },
         "active": {
           "type": "boolean"
+        },
+        "status": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "time": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "state"
+          ]
         }
       },
       "required": [

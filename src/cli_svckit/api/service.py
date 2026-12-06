@@ -55,11 +55,13 @@ from cli_svckit.api.types import (
     Scope,
     ServiceState,
     SourceInfo,
+    SourceStatus,
     SubjectIndex,
     SubjectPattern,
     ToolInfo,
 )
 from cli_svckit.contract.envelope import new_op_id
+from cli_svckit.live.frames import redact
 
 ProgressReporter = Callable[[float, "float | None", str], Awaitable[None]]
 """``async (done, total, message)``: how the server forwards :meth:`ActionContext.progress`."""
@@ -350,6 +352,8 @@ class Source:
         on_last: Callable[[], None] | None = None,
         snapshot_size: int = 256,
         clock: Callable[[], float] = time.time,
+        on_change: Callable[[], None] | None = None,
+        redactor: Callable[[], Callable[[Frame], Frame | None] | None] | None = None,
     ) -> None:
         if snapshot_size < 1:
             raise ValueError("snapshot_size must be >= 1")
@@ -365,6 +369,9 @@ class Source:
         self._seq = 0
         self._dropped = 0
         self._ended = False
+        self._on_change = on_change
+        self._redactor = redactor
+        self._status: Frame | None = None
 
     @property
     def active(self) -> bool:
@@ -383,7 +390,25 @@ class Source:
 
     def info(self) -> SourceInfo:
         """Return the :class:`SourceInfo` for an index."""
-        return SourceInfo(id=self.id, title=self.title, frames=self.frames, active=self.active)
+        return SourceInfo(
+            id=self.id, title=self.title, frames=self.frames, active=self.active, status=self._source_status()
+        )
+
+    def _source_status(self) -> SourceStatus | None:
+        """The newest ``status`` frame as :class:`SourceStatus` (redacted like frames), or None."""
+        with self._lock:
+            frame = self._status
+        if frame is None:
+            return None
+        redacted = redact(frame, self._redactor() if self._redactor is not None else None)
+        if redacted is None:
+            return None
+        frame = redacted
+        data = frame.data
+        if not isinstance(data, dict) or not isinstance(data.get("state"), str) or not data["state"]:
+            return None
+        text = data.get("text", data.get("message"))
+        return SourceStatus(state=data["state"], text=text if isinstance(text, str) else None, time=frame.time)
 
     def emit(self, frame: Frame) -> Frame:
         """Append ``frame`` (stamped) and hand it to every listener. Returns the stamped frame.
@@ -403,6 +428,8 @@ class Source:
             if len(self._buffer) == self._buffer.maxlen:
                 self._dropped += 1
             self._buffer.append(stamped)
+            if stamped.type == FrameType.STATUS:
+                self._status = stamped
             listeners = list(self._listeners)
         self._deliver(listeners, stamped)
         return stamped
@@ -415,6 +442,8 @@ class Source:
             self._ended = True
             listeners = list(self._listeners)
         self._deliver(listeners, None)
+        if self._on_change is not None:
+            self._on_change()
 
     def _deliver(self, listeners: list[FrameListener], frame: Frame | None) -> None:
         for listener in listeners:
@@ -629,6 +658,7 @@ class Service:
         self.subject_index_handler: SubjectIndexHandler | None = None
         self.subject_resources: dict[str, tuple[ResourceSpec, SubjectResourceHandler]] = {}
         self.sources: dict[str, Source] = {}
+        self._source_subjects: dict[str, tuple[str, ...] | None] = {}
         self._update_sinks: list[weakref.WeakMethod[Callable[[str, str | None], None]]] = []
 
     @property
@@ -784,13 +814,49 @@ class Service:
         frames: Iterable[FrameType | str],
         on_first: Callable[[], None] | None = None,
         on_last: Callable[[], None] | None = None,
+        subjects: Iterable[str] | None = None,
     ) -> Source:
-        """Create and register a live :class:`Source`."""
+        """Create and register a live :class:`Source`.
+
+        The library tells subscribers when the source list of its subjects changes (source added, ended or removed
+        with :meth:`remove_source`): it calls :meth:`notify_updated` for each of ``subjects``; by default each
+        glob of :attr:`subjects` (a wildcard glob is notified as the pattern itself, which refreshes the
+        ``svckit.subject.sources`` event; pass ``subjects=`` to also notify concrete subjects).
+        """
         if id in self.sources:
             raise ValueError(f"source {id!r} is already registered")
-        src = Source(id, title=title, frames=frames, on_first=on_first, on_last=on_last)
+        names = None if subjects is None else tuple(subjects)
+        src = Source(
+            id,
+            title=title,
+            frames=frames,
+            on_first=on_first,
+            on_last=on_last,
+            on_change=lambda: self._notify_source_change(names),
+            redactor=lambda: getattr(self, "redactor", None),
+        )
         self.sources[id] = src
+        self._source_subjects[id] = names
+        self._notify_source_change(names)
         return src
+
+    def remove_source(self, id: str) -> Source | None:
+        """Unregister (prune) the source ``id``, ending it first; returns it, or None when unknown."""
+        src = self.sources.get(id)
+        if src is None:
+            return None
+        src.end()  # notifies once
+        self.sources.pop(id, None)
+        self._notify_source_change(self._source_subjects.pop(id, None))
+        return src
+
+    def _notify_source_change(self, subjects: tuple[str, ...] | None) -> None:
+        if not self._update_sinks:
+            return
+        if subjects is None:
+            subjects = tuple(p.glob for p in self.subjects)
+        for subject in subjects:
+            self.notify_updated(subject)
 
     def context(self, action: Action | str, *, reporter: ProgressReporter | None = None) -> ActionContext:
         """Return an :class:`ActionContext` for ``action`` bound to this service's op store."""
