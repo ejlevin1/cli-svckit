@@ -31,7 +31,7 @@ from cli_svckit.api.types import (
     SubjectIndex,
     ToolInfo,
 )
-from cli_svckit.consumer.subscriptions import SubscriptionManager
+from cli_svckit.consumer.subscriptions import SubjectUpdate, SubscriptionManager
 from cli_svckit.live.cloudevents import from_cloudevent
 
 if TYPE_CHECKING:
@@ -46,6 +46,7 @@ HEALTH_URI = "svc://health"
 LIFECYCLE_PREFIX = "svc."
 UNKNOWN_TOOL = "Unknown tool:"  # the server's answer for an unknown (or hidden) tool
 LIVE_EVENT = "svckit.live.frame"
+SOURCES_EVENT = "svckit.subject.sources"
 
 
 async def _default_runner(argv: Sequence[str]) -> str:
@@ -450,16 +451,9 @@ class SvcClient:
         finally:
             await gen.aclose()
 
-    async def live(
-        self, source: str, *, resume: ResumeToken | None = None, replay: Literal["none", "buffer"] = "none"
-    ) -> AsyncIterator[LiveEvent]:
-        """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor).
-
-        ``replay="buffer"`` (without ``resume``) first delivers the frames the provider still buffers (a ``gap``
-        first when older ones were dropped), then follows live, with no loss or duplicate. A server that does not
-        know the option behaves as ``"none"``.
-        """
-        from cli_svckit._mcp.events import Disconnected, EventStream, Occurrence
+    def _event_stream(self, event: str, args: dict[str, Any], cursor: str | None = None) -> Any:
+        """An ``EventStream`` of ``event`` on the live connection (re-resolved on every (re)connect)."""
+        from cli_svckit._mcp.events import Disconnected, EventStream
 
         session = self._session
 
@@ -480,11 +474,80 @@ class SvcClient:
                     await session.drop_live()
                     raise
 
+        return EventStream(Pooled(), event, args, cursor=cursor)  # type: ignore[arg-type]
+
+    async def watch_subject(self, subject: str) -> AsyncIterator[SubjectUpdate]:
+        """Yield a :class:`SubjectUpdate` signal whenever ``subject`` changes (refetch with ``read``/``index``).
+
+        Yields ``index`` once the watch is established and again after every reconnect (updates are not
+        replayed), ``resource`` when a resource of the subject was updated and ``sources`` when a live source
+        was added, ended or pruned. Updates carry no resource payload.
+        """
+        queue: asyncio.Queue[tuple[Literal["index", "resource", "sources"], str | None]] = asyncio.Queue()
+        tasks: dict[str | None, asyncio.Task[None]] = {}
+        sub = quote(subject, safe="")
+
+        async def pump(name: str | None, kind: Literal["index", "resource"]) -> None:
+            uri = await self._uri("subject", sub, *(() if name is None else (quote(name, safe=""),)))
+            first = True
+            async for _ in self._subs.watch(uri):
+                if kind == "index":
+                    queue.put_nowait(("index", None))
+                    await sync_resources()
+                elif first:
+                    pass  # the initial read-now signal of a resource watch is not a change
+                else:
+                    queue.put_nowait(("resource", name))
+                first = False
+
+        async def sync_resources() -> None:
+            try:
+                names = {r.name for r in (await self.index(subject)).resources}
+            except (ClientError, NotFound):
+                return
+            for name in names - set(tasks):
+                tasks[name] = asyncio.create_task(pump(name, "resource"))
+            for name in [n for n in tasks if n is not None and n not in names]:
+                tasks.pop(name).cancel()
+
+        async def sources() -> None:
+            try:
+                # the first event is the current list: a spare signal is cheaper than a missed change
+                async for _ in self._event_stream(SOURCES_EVENT, {"subject": subject}):
+                    queue.put_nowait(("sources", None))
+            except Exception:  # noqa: BLE001 - an old server without the sources event: no source signals
+                return
+
+        tasks[None] = asyncio.create_task(pump(None, "index"))
+        extra = asyncio.create_task(sources())
+        rev = 0
+        try:
+            while True:
+                kind, name = await queue.get()
+                rev += 1
+                yield SubjectUpdate(kind, name, rev)
+        finally:
+            running = [extra, *tasks.values()]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+
+    async def live(
+        self, source: str, *, resume: ResumeToken | None = None, replay: Literal["none", "buffer"] = "none"
+    ) -> AsyncIterator[LiveEvent]:
+        """Yield frames of live ``source`` (own connection; reconnects and resumes from the last cursor).
+
+        ``replay="buffer"`` (without ``resume``) first delivers the frames the provider still buffers (a ``gap``
+        first when older ones were dropped), then follows live, with no loss or duplicate. A server that does not
+        know the option behaves as ``"none"``.
+        """
+        from cli_svckit._mcp.events import Occurrence
+
         args: dict[str, Any] = {"source": source}
         if replay == "buffer":
             args["replay"] = "buffer"
             args["replay_id"] = uuid.uuid4().hex  # own feed on the server; stable across this stream's reconnects
-        stream = EventStream(Pooled(), LIVE_EVENT, args, cursor=resume)  # type: ignore[arg-type]
+        stream = self._event_stream(LIVE_EVENT, args, resume)
         occ: Occurrence
         async for occ in stream:
             yield LiveEvent(source, _frame_from_cloudevent(occ.data), ResumeToken(occ.cursor), occ.truncated)
