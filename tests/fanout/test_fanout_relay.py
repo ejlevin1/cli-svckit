@@ -233,3 +233,47 @@ async def test_first_subscriber_resume_passed_upstream() -> None:
     await settle()
     assert client.opened == [("s", "t9")]
     await relay.aclose()
+
+
+class ReplayClient(FakeClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.replays: list[str | None] = []
+
+    def live(  # type: ignore[override]
+        self, source: str, *, resume: ResumeToken | None = None, replay: str | None = None
+    ) -> AsyncIterator[LiveEvent]:
+        self.replays.append(replay)
+        return super().live(source, resume=resume)
+
+
+async def test_upstream_replay_buffer_asked_for_fresh_upstream_only() -> None:
+    client = ReplayClient()
+    relay = make(client, upstream_replay="buffer")
+    first = relay.subscribe("s")
+    await settle()
+    client.emit(ev(1), ev(2))
+    assert [e.resume for e in await take(first, 2)] == ["t1", "t2"]
+    late = relay.subscribe("s")
+    assert [e.resume for e in await take(late, 2)] == ["t1", "t2"]  # relay replay
+    assert client.replays == ["buffer"] and len(client.opened) == 1
+    await relay.aclose()
+
+
+async def test_upstream_replay_default_does_not_pass_option() -> None:
+    client = ReplayClient()
+    relay = make(client)
+    relay.subscribe("s")
+    await settle()
+    assert client.replays == [None]
+    await relay.aclose()
+
+
+async def test_upstream_replay_falls_back_for_client_without_option() -> None:
+    client = FakeClient()
+    relay = make(client, upstream_replay="buffer")
+    sub = relay.subscribe("s")
+    await settle()
+    client.emit(ev(1))
+    assert [e.resume for e in await take(sub, 1)] == ["t1"]
+    await relay.aclose()
