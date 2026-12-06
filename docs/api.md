@@ -67,6 +67,22 @@ async def restart_and_watch() -> None:
         await client.aclose()
 ```
 
+Replay and watching:
+
+```python
+async def follow(client: SvcClient, source: str, subject: str) -> None:
+    # frames the provider still buffers first (a `gap` first when older ones were dropped), then live; no loss or
+    # duplicate. A 0.3 server ignores the option and behaves as "none" (the default: start at "now").
+    async for event in client.live(source, replay="buffer"):
+        print(event.frame.type)
+        break
+    # change signals carry no payload: refetch with `index` / `read`
+    async for update in client.watch_subject(subject):
+        print(update.kind, update.name, update.rev)  # "index" | "resource" | "sources"
+```
+
+`SourceInfo.status` (a `SourceStatus` with `state`, `text`, `time`) is the newest `status` frame of the source.
+
 Errors: `ActionError` (an action failed), `NotFound`, `Unavailable` (`ClientError` subclasses). Keep `event.resume`
 to continue after a reconnect: `client.live(source, resume=token)`.
 

@@ -58,6 +58,16 @@ channel: logs are frames. Builders and validators are in `cli_svckit.live` (`sta
 {"type": "gap", "id": "4", "time": 1795000003.0, "data": {"dropped": 12, "reason": "buffer full"}}
 ```
 
+## Replay on subscribe
+
+A new subscriber normally starts at "now" and sees nothing until the next frame. `client.live(source,
+replay="buffer")` first delivers the frames the provider's `Source` still buffers (a `gap` frame first when older
+ones were dropped), then follows live. The buffer is taken and the listener attached under one lock, so a concurrent
+`emit` is neither lost nor doubled. A resume cursor wins over `replay`. The option travels in the `events/stream`
+arguments (`replay: "buffer"`); a server that does not know it behaves as `"none"`. `fanout.Relay(...,
+upstream_replay="buffer")` uses it whenever it opens a new upstream, so the first subscriber of a fresh upstream gets
+the buffer; later joiners get the relay's own replay.
+
 ## Sources start on demand
 
 A `Source` does expensive work only while someone listens: `on_first` runs when the first subscriber attaches and

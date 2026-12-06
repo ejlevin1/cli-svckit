@@ -59,6 +59,8 @@ EXPECTED_IDS = {
     "events.rate-caps",
     "events.control-latency",
     "events.truncated-gap",
+    "live.replay-buffer",
+    "subjects.source-status",
 }
 
 
