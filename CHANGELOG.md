@@ -5,6 +5,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+- Pinned devcontainer for the cli-svckit test suite (devx build `svkdc`).
+
 ## [0.3.1] - 2026-12-03
 
 ### Fixed
