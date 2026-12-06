@@ -3,6 +3,6 @@
 from __future__ import annotations
 
 from cli_svckit.consumer.client import SvcClient
-from cli_svckit.consumer.subscriptions import SubscriptionManager
+from cli_svckit.consumer.subscriptions import SubjectUpdate, SubscriptionManager
 
-__all__ = ["SubscriptionManager", "SvcClient"]
+__all__ = ["SubjectUpdate", "SubscriptionManager", "SvcClient"]
