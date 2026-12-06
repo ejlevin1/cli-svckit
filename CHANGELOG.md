@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-06
+- Added: `SvcClient.live(replay="buffer")` and `Relay(upstream_replay="buffer")` deliver the frames a source already buffered before following it live; `SourceInfo.status` carries a source's newest status in the index and the sources event; `SvcClient.watch_subject()` and `SubjectRouter.watch()` yield update signals (index, resource, sources) for a subject; the library announces source add/end/prune as subject index updates (#9) (devx build `svkupd`, ejlevin1/cli-svckit#9).
+- Fixed: `SubjectRouter.index` retrieves every provider task's exception (no more "Task exception was never retrieved").
+- feat(consumer): `SvcClient.live(source, replay="buffer")` replays the frames a source still buffers on subscribe, then follows live without loss or duplicates; `fanout.Relay(upstream_replay="buffer")` does the same for each new upstream.
+- feat(api): `SourceInfo.status` (`SourceStatus`: state/text/time) carries the newest status frame, optional in `index.v1`; `Service.source`, `Source.end` and `Service.remove_source` call `notify_updated` for the source's subjects (source-list changes).
+- feat(consumer): `SvcClient.watch_subject` yields `SubjectUpdate` signals (`index`, `resource`, `sources`); `fanout.SubjectRouter.watch` merges them across providers.
+- fix(fanout): `SubjectRouter.index` retrieves every provider task's exception; a failing provider still lands in `errors`.
+- feat(conformance): `live.replay-buffer` and `subjects.source-status` checks.
+- docs: replay, source status and subject watching in `docs/` and the README.
+
 ## [0.3.4] - 2026-12-06
 - Devcontainer runs the full suite: procps and venv mount point (devx build `svkdc2`).
 
