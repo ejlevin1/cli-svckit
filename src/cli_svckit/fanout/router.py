@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from cli_svckit.api.client import NotFound, ServiceClient
 from cli_svckit.api.types import JSON, ResourceSpec, SourceInfo, SubjectIndex, SubjectPattern
+from cli_svckit.consumer.subscriptions import SubjectUpdate
 from cli_svckit.subjects.match import match_subject
 
 from ._clock import Clock, SystemClock
@@ -52,6 +54,14 @@ class RoutedIndex:
     errors: Mapping[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class RoutedUpdate:
+    """A :class:`~cli_svckit.consumer.SubjectUpdate` tagged with the provider it came from."""
+
+    provider: str
+    update: SubjectUpdate
+
+
 class SubjectRouter:
     """Route ``index(subject)`` to the matching providers; one provider failing never affects the others."""
 
@@ -76,17 +86,55 @@ class SubjectRouter:
     async def index(self, subject: str) -> RoutedIndex:
         """Merge the indexes of every matching provider (empty when none matches)."""
         names = self.matching(subject)
-        results = await asyncio.gather(*(self._one(n, subject) for n in names))
+        results = await asyncio.gather(*(self._one(n, subject) for n in names), return_exceptions=True)
         resources: list[RoutedResource] = []
         sources: list[RoutedSource] = []
         errors: dict[str, str] = {}
-        for name, (idx, err) in zip(names, results, strict=True):
+        for name, res in zip(names, results, strict=True):
+            if isinstance(res, BaseException):
+                if not isinstance(res, Exception):
+                    raise res
+                errors[name] = f"{type(res).__name__}: {res}"
+                continue
+            idx, err = res
             if err is not None:
                 errors[name] = err
             if idx is not None:
                 resources += [RoutedResource(name, r) for r in idx.resources]
                 sources += [RoutedSource(name, s) for s in idx.sources]
         return RoutedIndex(subject, tuple(resources), tuple(sources), names, errors)
+
+    async def watch(
+        self, subject: str, kind: Literal["index", "resource", "sources"] | None = None
+    ) -> AsyncIterator[RoutedUpdate]:
+        """Merge ``watch_subject`` of every matching provider (only updates of ``kind`` when given).
+
+        A provider whose watch fails ends only its own stream; providers whose client cannot watch are skipped.
+        """
+        queue: asyncio.Queue[RoutedUpdate] = asyncio.Queue()
+
+        async def pump(name: str) -> None:
+            watch = getattr(self._providers[name].client, "watch_subject", None)
+            if watch is None:
+                return
+            gen = watch(subject)
+            try:
+                async for update in gen:
+                    if kind is None or update.kind == kind:
+                        queue.put_nowait(RoutedUpdate(name, update))
+            except Exception:  # noqa: BLE001 - isolate per provider
+                return
+            finally:
+                await gen.aclose()
+
+        tasks = [asyncio.ensure_future(pump(n)) for n in self.matching(subject)]
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _one(self, name: str, subject: str) -> tuple[SubjectIndex | None, str | None]:
         provider = self._providers[name]
@@ -100,8 +148,13 @@ class SubjectRouter:
         timer = asyncio.ensure_future(self._clock.sleep(self._timeout))
         try:
             await asyncio.wait({call, timer}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            call.cancel()
+            await asyncio.gather(call, return_exceptions=True)
+            raise
         finally:
             timer.cancel()
+            await asyncio.gather(timer, return_exceptions=True)
         if not call.done():
             call.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

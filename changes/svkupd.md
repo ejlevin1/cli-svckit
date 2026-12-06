@@ -1,0 +1,6 @@
+- feat(consumer): `SvcClient.live(source, replay="buffer")` replays the frames a source still buffers on subscribe, then follows live without loss or duplicates; `fanout.Relay(upstream_replay="buffer")` does the same for each new upstream.
+- feat(api): `SourceInfo.status` (`SourceStatus`: state/text/time) carries the newest status frame, optional in `index.v1`; `Service.source`, `Source.end` and `Service.remove_source` call `notify_updated` for the source's subjects (source-list changes).
+- feat(consumer): `SvcClient.watch_subject` yields `SubjectUpdate` signals (`index`, `resource`, `sources`); `fanout.SubjectRouter.watch` merges them across providers.
+- fix(fanout): `SubjectRouter.index` retrieves every provider task's exception; a failing provider still lands in `errors`.
+- feat(conformance): `live.replay-buffer` and `subjects.source-status` checks.
+- docs: replay, source status and subject watching in `docs/` and the README.

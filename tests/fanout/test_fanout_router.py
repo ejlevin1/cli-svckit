@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
+
+import pytest
 
 from cli_svckit.api.client import NotFound
 from cli_svckit.api.types import ResourceSpec, SourceInfo, SubjectIndex, SubjectPattern
+from cli_svckit.consumer import SubjectUpdate
 from cli_svckit.fanout import Provider, SubjectRouter
 
 
@@ -131,3 +135,64 @@ async def test_per_provider_ttl_zero_disables_cache() -> None:
     await r.index(S)
     await r.index(S)
     assert len(a.calls) == 2
+
+
+class FakeWatchClient(FakeIndexClient):
+    def __init__(self, updates: list[SubjectUpdate], *, fail: bool = False) -> None:
+        super().__init__()
+        self._updates, self._fail = updates, fail
+
+    async def watch_subject(self, subject: str) -> AsyncIterator[SubjectUpdate]:
+        for u in self._updates:
+            yield u
+        if self._fail:
+            raise ConnectionError("closed")
+
+
+async def test_watch_merges_providers_and_tags_updates() -> None:
+    a = FakeWatchClient([SubjectUpdate("index", None, 1)])
+    b = FakeWatchClient([SubjectUpdate("resource", "card", 1)])
+    router = SubjectRouter(
+        {"a": Provider(a, [SubjectPattern("example:host/*")]), "b": Provider(b, [SubjectPattern("example:host/*")])}
+    )
+    got = []
+    async for upd in router.watch(S):
+        got.append((upd.provider, upd.update.kind))
+        if len(got) == 2:
+            break
+    assert sorted(got) == [("a", "index"), ("b", "resource")]
+
+
+async def test_watch_kind_filter_and_failing_provider() -> None:
+    a = FakeWatchClient([SubjectUpdate("index", None, 1), SubjectUpdate("sources", None, 2)], fail=True)
+    b = FakeWatchClient([SubjectUpdate("sources", None, 1)])
+    router = SubjectRouter(
+        {"a": Provider(a, [SubjectPattern("example:host/*")]), "b": Provider(b, [SubjectPattern("example:host/*")])}
+    )
+    got = []
+    async for upd in router.watch(S, kind="sources"):
+        got.append(upd.provider)
+        if len(got) == 2:
+            break
+    assert sorted(got) == ["a", "b"]
+
+
+async def test_index_failure_is_retrieved_not_leaked(caplog: pytest.LogCaptureFixture) -> None:
+    loop = asyncio.get_running_loop()
+    seen: list[dict[str, Any]] = []
+    loop.set_exception_handler(lambda _l, ctx: seen.append(ctx))
+    router = SubjectRouter(
+        {
+            "bad": Provider(
+                FakeIndexClient(error=ConnectionError("Connection closed")), [SubjectPattern("example:host/*")]
+            )
+        }
+    )
+    result = await router.index(S)
+    await settle()
+    import gc
+
+    gc.collect()
+    await settle()
+    assert "bad" in result.errors
+    assert seen == []

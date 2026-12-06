@@ -6,11 +6,27 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from typing import Literal
 
 Listen = Callable[[Sequence[str]], AbstractAsyncContextManager[AsyncIterator[str]]]
 """Opens one update stream for the given concrete URIs; yields the URI of every update."""
 
 Sleep = Callable[[float], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class SubjectUpdate:
+    """A signal that something about a subject changed: refetch via ``read``/``index``. Carries no payload.
+
+    ``kind`` is ``"index"`` (the subject index; also sent once when the watch starts and after a reconnect),
+    ``"resource"`` (resource ``name`` changed) or ``"sources"`` (a live source was added, ended or pruned).
+    ``rev`` counts the updates of one watch, starting at 1.
+    """
+
+    kind: Literal["index", "resource", "sources"]
+    name: str | None
+    rev: int
 
 
 class _Mailbox:
@@ -97,7 +113,13 @@ class SubscriptionManager:
         while True:
             nxt = asyncio.ensure_future(events.__anext__())
             chg = asyncio.ensure_future(self._changed.wait())
-            await asyncio.wait({nxt, chg}, return_when=asyncio.FIRST_COMPLETED)
+            try:
+                await asyncio.wait({nxt, chg}, return_when=asyncio.FIRST_COMPLETED)
+            except BaseException:  # cancelled: retrieve both so no "exception was never retrieved" is logged
+                nxt.cancel()
+                chg.cancel()
+                await asyncio.gather(nxt, chg, return_exceptions=True)
+                raise
             if nxt.done():
                 chg.cancel()
                 try:
@@ -147,4 +169,4 @@ class SubscriptionManager:
         self._listening = frozenset()
 
 
-__all__ = ["SubscriptionManager"]
+__all__ = ["SubjectUpdate", "SubscriptionManager"]
