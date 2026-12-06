@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from cli_svckit import Frame, FrameType, Service, SourceInfo, SourceStatus, SubjectIndex, SubjectPattern
+from cli_svckit import Frame, FrameType, Service, SourceInfo, SubjectIndex, SubjectPattern
+from cli_svckit.api.types import SourceStatus
 
 
 class _Sink:
