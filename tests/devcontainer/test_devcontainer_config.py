@@ -54,3 +54,17 @@ def test_dockerfile_never_downloads_python_and_is_not_root() -> None:
     users = re.findall(r"^USER\s+(\S+)", text, re.MULTILINE)
     assert users
     assert users[-1] not in {"root", "0"}
+
+
+def test_dockerfile_installs_procps() -> None:
+    line = next(ln for ln in _dockerfile().splitlines() if "apt-get install" in ln)
+    assert "procps" in line.split()
+    assert "--no-install-recommends" in line
+
+
+def test_dockerfile_precreates_user_owned_venv_mount_point() -> None:
+    text = _dockerfile()
+    venv = f"{_config()['workspaceFolder']}/.venv"
+    assert re.search(rf"mkdir -p\s+{re.escape(venv)}(\s|$)", text)
+    user = re.findall(r"^USER\s+(\S+)", text, re.MULTILINE)[-1]
+    assert re.search(rf"chown -R {re.escape(user)}:{re.escape(user)} /workspaces(\s|$)", text)
