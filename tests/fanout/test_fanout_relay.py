@@ -267,3 +267,13 @@ async def test_upstream_replay_default_does_not_pass_option() -> None:
     await settle()
     assert client.replays == [None]
     await relay.aclose()
+
+
+async def test_upstream_replay_falls_back_for_client_without_option() -> None:
+    client = FakeClient()
+    relay = make(client, upstream_replay="buffer")
+    sub = relay.subscribe("s")
+    await settle()
+    client.emit(ev(1))
+    assert [e.resume for e in await take(sub, 1)] == ["t1"]
+    await relay.aclose()

@@ -73,7 +73,14 @@ def frame_key(args: dict[str, Any]) -> str:
         raise EventsError("'replay' must be 'none' or 'buffer'")
     key: dict[str, Any] = {"source": source, "frames": sorted(set(frames or []))}
     if replay == "buffer":
-        key["replay"] = "buffer"  # a replaying subscriber must not share a feed with a "now" subscriber
+        # a replaying subscriber must not share a feed (or its resume state) with another subscriber: the replay
+        # is served when the feed is created, so each replaying stream carries its own 'replay_id' (client nonce)
+        key["replay"] = "buffer"
+        rid = args.get("replay_id")
+        if rid is not None:
+            if not isinstance(rid, str):
+                raise EventsError("'replay_id' must be a string")
+            key["replay_id"] = rid
     return canonical_key(key)
 
 
@@ -108,7 +115,7 @@ class _Feed:
         self._dirty = False
         self._mark_truncated = False
         self._pending: list[Frame | None] | None = None
-        self._seen: set[str] = set()
+        self._seen: dict[int, Frame] = {}  # snapshot frames by identity (the listener gets the same objects)
         resumed = key in live.last_ids
         self._replay(live.last_ids.get(key), resumed)
         self.task = self.loop.create_task(self.scheduler.run(self._write, sleep=live.sleep))
@@ -118,7 +125,7 @@ class _Feed:
             self.detach = source.add_listener(self._on_frame)
 
     def _attach_with_buffer(self) -> None:
-        """Replay the source buffer, then follow: attach first, then snapshot, and drop doubles by frame id.
+        """Replay the source buffer, then follow: attach first, then snapshot, and drop doubles by object identity.
 
         Frames emitted from other threads reach ``_accept`` through the loop (after this method returns), so every
         frame is either in the snapshot, or delivered once by the listener, or both (the double is skipped).
@@ -130,8 +137,7 @@ class _Feed:
             self._mark_truncated = True
             self.scheduler.put(gap(0, "frames dropped before the replay", time=self.live.wall()))
         for frame in frames:
-            if frame.id is not None:
-                self._seen.add(str(frame.id))
+            self._seen[id(frame)] = frame
             self._deliver(frame)
         pending, self._pending = self._pending, None
         for frame in pending:
@@ -168,9 +174,8 @@ class _Feed:
         if self._pending is not None:
             self._pending.append(frame)
             return
-        if frame is not None and self._seen and frame.id is not None and str(frame.id) in self._seen:
-            self._seen.discard(str(frame.id))
-            return
+        if frame is not None and self._seen.pop(id(frame), None) is not None:
+            return  # a double: already delivered from the snapshot (identity, so reused frame ids are not confused)
         self._deliver(frame)
 
     def _deliver(self, frame: Frame | None) -> None:
@@ -205,6 +210,8 @@ class _Feed:
             self._mark_truncated = False
         if frame.id is not None and not str(frame.id).startswith("gap-") and frame.id != "end":
             self.live.last_ids[self.key] = frame.id
+            while len(self.live.last_ids) > 1024:  # per-subscriber replay keys must not accumulate forever
+                del self.live.last_ids[next(iter(self.live.last_ids))]
         self.live.events.publish(FRAME_EVENT, doc, key=self.key)
 
 

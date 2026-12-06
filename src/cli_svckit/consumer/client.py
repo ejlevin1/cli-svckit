@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import stat
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -482,6 +483,7 @@ class SvcClient:
         args: dict[str, Any] = {"source": source}
         if replay == "buffer":
             args["replay"] = "buffer"
+            args["replay_id"] = uuid.uuid4().hex  # own feed on the server; stable across this stream's reconnects
         stream = EventStream(Pooled(), LIVE_EVENT, args, cursor=resume)  # type: ignore[arg-type]
         occ: Occurrence
         async for occ in stream:

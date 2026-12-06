@@ -87,3 +87,42 @@ async def test_replay_option_validated() -> None:
     tap = Tap(h.runtime, FRAME, {"source": "build", "replay": "bogus"})
     with pytest.raises(EventsError):
         await tap.task
+
+
+async def test_second_concurrent_replay_subscriber_gets_buffer() -> None:
+    service = make_service()
+    service.sources["build"].emit(live.status("waiting"))
+    h = make_ctx(service)
+    a = Tap(h.runtime, FRAME, {"source": "build", "replay": "buffer", "replay_id": "a"})
+    await settle()
+    b = Tap(h.runtime, FRAME, {"source": "build", "replay": "buffer", "replay_id": "b"})
+    await settle()
+    assert len(a.events) == 1 and len(b.events) == 1
+    await a.stop()
+    await b.stop()
+
+
+async def test_later_replay_subscriber_after_first_left_gets_buffer() -> None:
+    service = make_service()
+    service.sources["build"].emit(live.status("waiting"))
+    h = make_ctx(service)
+    a = Tap(h.runtime, FRAME, {"source": "build", "replay": "buffer", "replay_id": "a"})
+    await settle()
+    await a.stop()
+    b = Tap(h.runtime, FRAME, {"source": "build", "replay": "buffer", "replay_id": "b"})
+    await settle()
+    assert len(b.events) == 1
+    await b.stop()
+
+
+async def test_custom_id_reused_after_replay_is_delivered() -> None:
+    service = make_service()
+    src = service.sources["build"]
+    src.emit(live.status("waiting", id="st"))
+    h = make_ctx(service)
+    tap = Tap(h.runtime, FRAME, {"source": "build", "replay": "buffer"})
+    await settle()
+    src.emit(live.status("running", id="st"))
+    await settle()
+    assert len(tap.events) == 2
+    await tap.stop()

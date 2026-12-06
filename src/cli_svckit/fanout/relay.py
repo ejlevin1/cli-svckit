@@ -188,7 +188,10 @@ class Relay:
     async def _pump(self, source: str, state: _Source, resume: ResumeToken | None) -> None:
         if self._upstream_replay == "buffer" and resume is None:
             # only a fresh upstream asks for the provider buffer; a resumed one continues from its cursor
-            stream = cast(Any, self._client).live(source, resume=resume, replay="buffer")
+            try:
+                stream = cast(Any, self._client).live(source, resume=resume, replay="buffer")
+            except TypeError:  # a client without the replay option: start at "now"
+                stream = self._client.live(source, resume=resume)
         else:
             stream = self._client.live(source, resume=resume)
         try:

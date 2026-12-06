@@ -173,6 +173,12 @@ async def test_live_replay_buffer_delivers_status_emitted_before_subscribe() -> 
         stream = c.live("build", replay="buffer")
         first = await _next(stream.__aiter__())
         assert first.frame.data["state"] == "waiting"
+        src.emit(live.status("running"))
+        it = stream.__aiter__()
+        assert (await _next(it)).frame.data["state"] == "running"
         await stream.aclose()  # type: ignore[attr-defined]
+        # a second consumer asking for the buffer still gets it
+        again = c.live("build", replay="buffer").__aiter__()
+        assert (await _next(again)).frame.data["state"] == "waiting"
     finally:
         await c.aclose()
