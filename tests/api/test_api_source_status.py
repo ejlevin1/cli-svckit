@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from cli_svckit import Frame, FrameType, Service, SourceInfo, SubjectIndex, SubjectPattern
 from cli_svckit.api.types import SourceStatus
 
@@ -75,3 +77,28 @@ def test_explicit_subjects_and_no_listener_noop() -> None:
     svc._add_update_sink(sink.record)
     svc.source("s", title="T", frames=[], subjects=["a/1", "b/2"])
     assert sink.calls == [("a/1", None), ("b/2", None)]
+
+
+def test_wildcard_service_notifies_on_source_add_end_remove() -> None:
+    svc = Service("example-tool", version="1.0", subjects=[SubjectPattern("repo://alice/*")])
+    sink = _Sink()
+    svc._add_update_sink(sink.record)
+    src = svc.source("s", title="T", frames=[FrameType.STATUS])
+    assert sink.calls == [("repo://alice/*", None)]
+    src.end()
+    svc.remove_source("s")
+    assert len(sink.calls) == 3
+
+
+def test_remove_source_notifies_explicit_subjects() -> None:
+    svc = _service()
+    sink = _Sink()
+    svc._add_update_sink(sink.record)
+    svc.source("s", title="T", frames=[FrameType.STATUS], subjects=["job/x"])
+    svc.remove_source("s")
+    assert [c[0] for c in sink.calls] == ["job/x"] * 3
+
+
+def test_status_from_json_rejects_empty_state() -> None:
+    with pytest.raises(ValueError):
+        SourceStatus.from_json({"state": ""})

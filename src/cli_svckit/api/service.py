@@ -61,6 +61,7 @@ from cli_svckit.api.types import (
     ToolInfo,
 )
 from cli_svckit.contract.envelope import new_op_id
+from cli_svckit.live.frames import redact
 
 ProgressReporter = Callable[[float, "float | None", str], Awaitable[None]]
 """``async (done, total, message)``: how the server forwards :meth:`ActionContext.progress`."""
@@ -399,14 +400,10 @@ class Source:
             frame = self._status
         if frame is None:
             return None
-        hook = self._redactor() if self._redactor is not None else None
-        if hook is not None:
-            try:
-                frame = hook(frame)
-            except Exception:
-                frame = None
-            if frame is None:
-                return None
+        redacted = redact(frame, self._redactor() if self._redactor is not None else None)
+        if redacted is None:
+            return None
+        frame = redacted
         data = frame.data
         if not isinstance(data, dict) or not isinstance(data.get("state"), str) or not data["state"]:
             return None
@@ -822,8 +819,9 @@ class Service:
         """Create and register a live :class:`Source`.
 
         The library tells subscribers when the source list of its subjects changes (source added, ended or removed
-        with :meth:`remove_source`): it calls :meth:`notify_updated` for each of ``subjects``; by default the
-        wildcard-free globs of :attr:`subjects`.
+        with :meth:`remove_source`): it calls :meth:`notify_updated` for each of ``subjects``; by default each
+        glob of :attr:`subjects` (a wildcard glob is notified as the pattern itself, which refreshes the
+        ``svckit.subject.sources`` event; pass ``subjects=`` to also notify concrete subjects).
         """
         if id in self.sources:
             raise ValueError(f"source {id!r} is already registered")
@@ -856,7 +854,7 @@ class Service:
         if not self._update_sinks:
             return
         if subjects is None:
-            subjects = tuple(p.glob for p in self.subjects if not set(p.glob) & set("*?["))
+            subjects = tuple(p.glob for p in self.subjects)
         for subject in subjects:
             self.notify_updated(subject)
 

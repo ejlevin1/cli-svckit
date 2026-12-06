@@ -645,8 +645,11 @@ class SourceStatus:
     def from_json(cls, doc: Any) -> SourceStatus:
         """Read a source status."""
         d = _obj(doc, "source.status")
+        state = _str(d, "state", "source.status")
+        if not state:
+            raise ValueError("source.status.state must not be empty")
         return cls(
-            state=_str(d, "state", "source.status"),
+            state=state,
             text=_opt_str(d, "text", "source.status"),
             time=_opt_num(d, "time", "source.status"),
         )
