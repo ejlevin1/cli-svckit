@@ -1,0 +1,14 @@
+{
+  "name": "cli-svckit",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".",
+    "target": "suite"
+  },
+  "workspaceFolder": "/workspaces/cli-svckit",
+  "postCreateCommand": "uv sync --locked --all-extras",
+  "hostRequirements": {
+    "cpus": 2,
+    "memory": "4gb"
+  }
+}
