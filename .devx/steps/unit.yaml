@@ -1,0 +1,14 @@
+schemaVersion: 1
+kind: Step
+name: unit
+description: the pytest suite (integration tests stay opt-in through pyproject addopts), including the mypy strict API guard
+# hatch-vcs reads the version from git. When the checkout has no usable git metadata (e.g. a worktree whose
+# git dir is not mounted in the container), pin a placeholder version so the package still builds.
+run: >-
+  if ! git rev-parse --git-dir >/dev/null 2>&1; then export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0; fi
+  && uv sync --locked --all-extras
+  && uv run --locked --all-extras pytest -q --junitxml="${DEVX_RESULTS_DIR:-${TMPDIR:-/tmp}}/pytest.xml"
+prechecks: [lint]
+report: pytest.xml
+timeout: 20m
+resources: { cpu: 2, memory: 3Gi }
