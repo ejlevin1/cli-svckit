@@ -1,0 +1,19 @@
+# devx build configuration for this repo (schema 2). The checks devx runs are the step files in .devx/steps:
+# `unit` runs at every gate, with `lint` as its precheck.
+schemaVersion: 2
+kind: RepoConfig
+policy:
+  # Checks and sessions run in this repo's own devcontainer image (.devcontainer/Dockerfile, target `suite`).
+  environments:
+    container:
+      devcontainer: .devcontainer/devcontainer.json
+  # devx pushes reviewed, gated work straight to main (fast-forward, Conventional Commit messages).
+  landing:
+    merge_mode: direct
+    direct: { require_unprotected: true }
+  # Releases stay manual: the version comes from a `vX.Y.Z` tag (hatch-vcs) and release.yml publishes it.
+  release:
+    mode: none
+  # The gate definitions and the dependency lock: a devx change edits these only when its plan allows it.
+  content:
+    protected_paths: [".devx/**", ".github/**", "lefthook.yml", "pyproject.toml", "uv.lock"]

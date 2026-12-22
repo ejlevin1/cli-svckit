@@ -1,0 +1,11 @@
+schemaVersion: 1
+kind: Step
+name: lint
+description: ruff check over the whole repo (rules in pyproject.toml)
+# Same version fallback as unit: `uv run` builds the project first.
+run: >-
+  if ! git rev-parse --git-dir >/dev/null 2>&1; then export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0; fi
+  && uv run --locked --all-extras ruff check
+deterministic: true
+timeout: 10m
+resources: { cpu: 1, memory: 1Gi }
