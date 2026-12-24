@@ -22,6 +22,15 @@ with unique basenames. A provider's own tests can use the conformance kit (`cli_
 Docs examples are tested: a `json schema=<name>` block must validate against `src/cli_svckit/schemas/<name>.json`
 and every `python` block must compile.
 
+## Run checks in the devcontainer
+Open the repo in `.devcontainer/` (Python 3.14, uv), then run the commands devx runs for tests and lint:
+
+```sh
+uv sync --locked --all-extras
+uv run --locked --all-extras pytest -q
+uv run --locked --all-extras ruff check
+```
+
 ## Public-repo guard
 Every commit and push runs `scripts/check-public.sh` through lefthook:
 
