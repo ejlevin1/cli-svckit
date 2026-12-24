@@ -7,6 +7,13 @@ policy:
   environments:
     container:
       devcontainer: .devcontainer/devcontainer.json
+    # Every step that runs the test suite asks for the container explicitly, so the checks never depend on the
+    # Python and uv a machine happens to have. Harness sessions stay where devx places them.
+    default:
+      lane.check: container
+      merge: container
+      absorb: container
+      gate: container
   # devx pushes reviewed, gated work straight to main (fast-forward, Conventional Commit messages).
   landing:
     merge_mode: direct
