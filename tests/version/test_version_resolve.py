@@ -6,6 +6,7 @@ import pytest
 
 import cli_svckit
 from cli_svckit import _version
+from cli_svckit._version import FALLBACK
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -25,6 +26,10 @@ def test_resolve_falls_back(monkeypatch):
 
     monkeypatch.setattr(importlib.metadata, "version", boom)
     assert _version.resolve("nope") == "0.0.0+unknown"
+
+
+def test_resolve_unknown_dist_returns_fallback():
+    assert _version.resolve("no-such-dist-xyz") == FALLBACK
 
 
 def test_dunder_version_matches_metadata():
