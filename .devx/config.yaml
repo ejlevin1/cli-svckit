@@ -24,3 +24,12 @@ policy:
   # The gate definitions and the dependency lock: a devx change edits these only when its plan allows it.
   content:
     protected_paths: [".devx/**", ".github/**", "lefthook.yml", "pyproject.toml", "uv.lock"]
+  # Managed tests: devx runs the `unit` step through scripts/devx_tests.py (select modes in the step file) and
+  # sessions use devx's run_tests tool. Direct runs of the wrapper and whole-suite pytest are denied; pytest with
+  # a path, node id or -k stays allowed.
+  tests:
+    managed:
+      steps: [unit]
+      deny:
+        - '^((uv run|python3?|bash|sh) (-\S+ )*)*(\S*/)?devx_tests\.py( |$)'
+        - '^((uv run|python3?) (-\S+ )*)*pytest( -\S+)*$'
