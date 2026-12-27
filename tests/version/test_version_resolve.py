@@ -20,14 +20,6 @@ def test_resolve_returns_installed_version():
     assert _version.resolve() == importlib.metadata.version("cli-svckit")
 
 
-def test_resolve_falls_back(monkeypatch):
-    def boom(name):
-        raise importlib.metadata.PackageNotFoundError(name)
-
-    monkeypatch.setattr(importlib.metadata, "version", boom)
-    assert _version.resolve("nope") == "0.0.0+unknown"
-
-
 def test_resolve_unknown_dist_returns_fallback():
     assert _version.resolve("no-such-dist-xyz") == FALLBACK
 
@@ -42,7 +34,7 @@ def test_pyproject_dynamic_version(meta):
     assert meta["tool"]["hatch"]["version"]["source"] == "vcs"
     assert "hatch-vcs>=0.4" in meta["build-system"]["requires"]
     raw = meta["tool"]["hatch"]["version"]["raw-options"]
-    assert raw["fallback_version"] == "0.0.0+unknown"
+    assert raw["fallback_version"] == FALLBACK
     assert "v*" in raw["git_describe_command"]
 
 
