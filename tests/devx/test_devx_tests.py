@@ -134,3 +134,9 @@ def test_deny_blocks(cmd: str) -> None:
 )
 def test_deny_allows(cmd: str) -> None:
     assert not _denied(cmd)
+
+
+def test_unit_step_declares_the_selection_input_its_placeholders_need() -> None:
+    step = (ROOT / ".devx" / "steps" / "unit.yaml").read_text()
+    assert "{select.tests}" in step
+    assert re.search(r"^inputs:\n  select: \{ type: selection \}$", step, re.MULTILINE)
