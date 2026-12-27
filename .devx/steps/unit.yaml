@@ -2,12 +2,14 @@ schemaVersion: 1
 kind: Step
 name: unit
 description: the pytest suite (integration tests stay opt-in through pyproject addopts), including the mypy strict API guard
-# hatch-vcs reads the version from git. When the checkout has no usable git metadata (e.g. a worktree whose
-# git dir is not mounted in the container), pin a placeholder version so the package still builds.
-run: >-
-  if ! git rev-parse --git-dir >/dev/null 2>&1; then export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0; fi
-  && uv sync --locked --all-extras
-  && uv run --locked --all-extras pytest -q --junitxml="${DEVX_RESULTS_DIR:-${TMPDIR:-/tmp}}/pytest.xml"
+# Every mode is one call of scripts/devx_tests.py. The script pins a placeholder version when the checkout has no
+# usable git metadata (hatch-vcs), runs `uv sync --locked --all-extras`, then pytest with the JUnit report in
+# DEVX_RESULTS_DIR and the quarantined cases (DEVX_TEST_SKIP_IDS) deselected.
+select:
+  all: python3 scripts/devx_tests.py --all
+  tests: python3 scripts/devx_tests.py --ids {select.tests}
+  packages: python3 scripts/devx_tests.py --packages {select.packages}
+  match: python3 scripts/devx_tests.py --match {select.match}
 prechecks: [lint]
 report: { path: pytest.xml, format: junit }
 timeout: 20m
