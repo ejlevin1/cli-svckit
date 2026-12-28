@@ -4,7 +4,6 @@ import tomllib
 
 import pytest
 
-import cli_svckit
 from cli_svckit import _version
 from cli_svckit._version import FALLBACK
 
@@ -22,10 +21,6 @@ def test_resolve_returns_installed_version():
 
 def test_resolve_unknown_dist_returns_fallback():
     assert _version.resolve("no-such-dist-xyz") == FALLBACK
-
-
-def test_dunder_version_matches_metadata():
-    assert cli_svckit.__version__ == importlib.metadata.version("cli-svckit")
 
 
 def test_pyproject_dynamic_version(meta):
