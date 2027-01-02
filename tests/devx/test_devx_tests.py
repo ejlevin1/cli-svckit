@@ -77,6 +77,9 @@ def test_unit_suite_runs_everything_at_every_gate_after_lint() -> None:
 def test_unit_prepare_syncs_all_extras_with_a_version_fallback() -> None:
     config = CONFIG.read_text()
     prepare = config[config.index("          prepare:\n") : config.index("      deny:\n")]
-    assert "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0" in prepare
-    assert "git rev-parse --git-dir" in prepare
-    assert "&& uv sync --locked --all-extras" in prepare
+    # The runner splits a prepare command on spaces (no shell), so it names a script.
+    assert "            - bash .devx/scripts/prepare.sh\n" in prepare
+    script = (ROOT / ".devx" / "scripts" / "prepare.sh").read_text()
+    assert "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0" in script
+    assert "git rev-parse --git-dir" in script
+    assert "uv sync --locked --all-extras" in script

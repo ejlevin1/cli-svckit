@@ -42,10 +42,10 @@ policy:
         - name: pytest
           provider: pytest
           # The runner does not sync: prepare installs the locked extras first. A checkout with no usable git
-          # metadata gets a placeholder version, which hatch-vcs needs to build the project.
-          # (prepare commands run without a shell, so the conditional goes through bash -c.)
+          # metadata gets a placeholder version, which hatch-vcs needs to build the project. The runner splits a prepare
+          # entry on spaces (no shell, no quoting), so the entry names a script that does both.
           prepare:
-            - bash -c 'if ! git rev-parse --git-dir >/dev/null 2>&1; then export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0; fi && uv sync --locked --all-extras'
+            - bash .devx/scripts/prepare.sh
       deny:
         - '^((uv run|python3?|bash|sh) (-\S+ )*)*(\S*/)?devx_tests\.py( |$)'
         - '^((uv run|python3?) (-\S+ )*)*pytest( -\S+)*$'
