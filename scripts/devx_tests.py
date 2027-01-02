@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Run the pytest suite for devx managed tests: one mode flag per call, stdlib only.
 
+The repo config now runs the suite with devx's pytest runner. This wrapper stays for builds whose `unit` step was
+snapshotted before that change; remove it, with its tests, once none are left.
+
 Modes: --all, --ids KEY..., --packages PATH..., --match RE. A case key is "<suite> > <name>". Keys listed in
 DEVX_TEST_SKIP_IDS (one per line) are deselected in every mode. The report goes to DEVX_RESULTS_DIR/pytest.xml.
 The exit code is pytest's.

@@ -1,5 +1,6 @@
-# devx build configuration for this repo (schema 2). The checks devx runs are the step files in .devx/steps:
-# `unit` runs at every gate, with `lint` as its precheck.
+# devx build configuration for this repo (schema 2). The checks devx runs are the managed `unit` test suite
+# (policy.tests.managed below), which runs at every gate with `lint` as its precheck, and the step files in
+# .devx/steps.
 schemaVersion: 2
 kind: RepoConfig
 policy:
@@ -24,12 +25,26 @@ policy:
   # The gate definitions and the dependency lock: a devx change edits these only when its plan allows it.
   content:
     protected_paths: [".devx/**", ".github/**", "lefthook.yml", "pyproject.toml", "uv.lock"]
-  # Managed tests: devx runs the `unit` step through scripts/devx_tests.py (select modes in the step file) and
-  # sessions use devx's run_tests tool. Direct runs of the wrapper and whole-suite pytest are denied; pytest with
-  # a path, node id or -k stays allowed.
+  # Managed tests: devx runs the `unit` suite itself with its pytest runner (`uv run --no-sync pytest`, every test
+  # file; integration tests stay opt-in through pyproject addopts) and records each case. Sessions use devx's
+  # run_tests tool. Direct whole-suite pytest is denied; pytest with a path, node id or -k stays allowed.
   tests:
     managed:
-      steps: [unit]
+      lane_check: all
+      suites:
+        unit:
+          default: true
+          mode: all
+          prechecks: [lint]
+          timeout: 20m
+          resources: { cpu: 2, memory: 3Gi }
+      configs:
+        - name: pytest
+          provider: pytest
+          # The runner does not sync: prepare installs the locked extras first. A checkout with no usable git
+          # metadata gets a placeholder version, which hatch-vcs needs to build the project.
+          prepare:
+            - if ! git rev-parse --git-dir >/dev/null 2>&1; then export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0; fi && uv sync --locked --all-extras
       deny:
         - '^((uv run|python3?|bash|sh) (-\S+ )*)*(\S*/)?devx_tests\.py( |$)'
         - '^((uv run|python3?) (-\S+ )*)*pytest( -\S+)*$'

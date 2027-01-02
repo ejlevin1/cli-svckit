@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+CONFIG = ROOT / ".devx" / "config.yaml"
 _spec = importlib.util.spec_from_file_location("devx_tests_script", ROOT / "scripts" / "devx_tests.py")
 assert _spec and _spec.loader
 devx_tests = importlib.util.module_from_spec(_spec)
@@ -82,7 +83,7 @@ def test_exit_code_only_errors_on_empty_selection() -> None:
 
 
 def _deny_patterns() -> list[re.Pattern[str]]:
-    lines = (ROOT / ".devx" / "config.yaml").read_text().splitlines()
+    lines = CONFIG.read_text().splitlines()
     start = next(i for i, ln in enumerate(lines) if ln.strip() == "deny:")
     out = []
     for ln in lines[start + 1 :]:
@@ -136,7 +137,17 @@ def test_deny_allows(cmd: str) -> None:
     assert not _denied(cmd)
 
 
-def test_unit_step_declares_the_selection_input_its_placeholders_need() -> None:
-    step = (ROOT / ".devx" / "steps" / "unit.yaml").read_text()
-    assert "{select.tests}" in step
-    assert re.search(r"^inputs:\n  select: \{ type: selection \}$", step, re.MULTILINE)
+def test_unit_suite_runs_everything_at_every_gate_after_lint() -> None:
+    config = CONFIG.read_text()
+    assert re.search(r"^      lane_check: all$", config, re.MULTILINE)
+    suite = config[config.index("        unit:\n") : config.index("      configs:\n")]
+    for line in ("default: true", "mode: all", "prechecks: [lint]"):
+        assert f"          {line}\n" in suite
+
+
+def test_unit_prepare_syncs_all_extras_with_a_version_fallback() -> None:
+    config = CONFIG.read_text()
+    prepare = config[config.index("          prepare:\n") : config.index("      deny:\n")]
+    assert "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_CLI_SVCKIT=0.0.0" in prepare
+    assert "git rev-parse --git-dir" in prepare
+    assert "&& uv sync --locked --all-extras" in prepare
