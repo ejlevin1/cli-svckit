@@ -1,0 +1,11 @@
+schemaVersion: 1
+kind: Step
+name: unit
+description: the unit suite, run by devx's managed pytest runner (generated step pytest-unit; the flow names it `unit`)
+# The built-in flows name the step `unit`; the managed suite generates `pytest-unit` (policy.tests.managed in
+# config.yaml holds the suite, prechecks, prepare and timeout). This step only forwards to it.
+run: devx test run pytest-unit
+prechecks: [lint]
+report: { path: pytest.xml, format: junit }
+timeout: 20m
+resources: { cpu: 2, memory: 3Gi }
